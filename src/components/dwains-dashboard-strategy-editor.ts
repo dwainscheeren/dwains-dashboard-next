@@ -116,11 +116,21 @@ type SettingsPageKey =
   | "support"
   | "wall_tablet";
 
+type SettingsGroup = "general" | "content" | "behavior" | "device" | "support";
+
+/** Accent of a settings group, used for the icons of its pages. */
+const SETTINGS_GROUP_COLORS: Record<SettingsGroup, string> = {
+  general: "var(--primary-color)",
+  content: "#8b5cf6",
+  behavior: "#0f9f8f",
+  device: "#64748b",
+  support: "#f59e0b",
+};
+
 interface SettingsPageItem {
   page: Exclude<SettingsPageKey, "overview">;
-  group: "general" | "content" | "behavior" | "support";
+  group: SettingsGroup;
   icon: string;
-  color: string;
   title: string;
   description: string;
   /** Short facts, shown as chips that wrap. */
@@ -243,6 +253,9 @@ export class DwainsDashboardStrategyEditor extends LitElement {
 
   @state()
   private _dragOverIndex?: number;
+
+  /** Title and description in the toolbar of the open settings page. */
+  private _settingsDetailHeading?: { title: string; description: string };
 
   @state()
   private _draggedFavoriteId?: string;
@@ -558,6 +571,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       { key: "general", title: this._t('settings.general') },
       { key: "content", title: this._t('settings.content_display') },
       { key: "behavior", title: this._t('settings.behavior_access') },
+      { key: "device", title: this._t('kiosk.group_title') },
       { key: "support", title: this._t('settings.about_support') },
     ];
     const items = this._settingsOverviewItems();
@@ -616,7 +630,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "dashboard",
         group: "general",
         icon: "mdi:view-dashboard-edit",
-        color: "var(--primary-color)",
         title: this._t('settings.dashboard'),
         description: this._t('settings.dashboard_description'),
         summary: [this._dashboardTitle || this._t('settings.current_dashboard')],
@@ -625,7 +638,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "home",
         group: "general",
         icon: "mdi:home-edit-outline",
-        color: "#0ea5e9",
         title: this._t('settings.home_page'),
         description: this._t('settings.home_page_description'),
         summary: [
@@ -638,7 +650,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "favorites",
         group: "content",
         icon: "mdi:star-outline",
-        color: "#f59e0b",
         title: this._t('favorites.title'),
         description: this._t('settings.favorites_page_description'),
         summary: [
@@ -652,7 +663,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "header",
         group: "content",
         icon: "mdi:card-account-details-star-outline",
-        color: "#22a06b",
         title: this._t('settings.header_status'),
         description: this._t('settings.header_status_description'),
         summary: [
@@ -668,7 +678,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "controls",
         group: "behavior",
         icon: "mdi:gesture-tap-button",
-        color: "#d97706",
         title: this._t('settings.controls_confirmations'),
         description: this._t('settings.controls_confirmations_description'),
         summary: [
@@ -682,7 +691,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "people",
         group: "content",
         icon: "mdi:account-group-outline",
-        color: "#8b5cf6",
         title: this._t('settings.people'),
         description: this._t('settings.people_description'),
         summary: [this._tp('common.person', personCount)],
@@ -691,7 +699,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "areas",
         group: "general",
         icon: "mdi:floor-plan",
-        color: "#14b8a6",
         title: this._t('settings.areas'),
         description: this._t('settings.areas_description'),
         summary: [
@@ -704,7 +711,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "devices",
         group: "general",
         icon: "mdi:format-list-bulleted-type",
-        color: "#0891b2",
         title: this._t('settings.devices_page'),
         description: this._t('settings.devices_page_description'),
         summary: [
@@ -718,7 +724,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "replacements",
         group: "content",
         icon: "mdi:puzzle-edit-outline",
-        color: "#7c3aed",
         title: this._t('settings.blueprint_replacements'),
         description: this._t('settings.blueprint_replacements_description'),
         summary: [this._tp('common.active', replacementCount)],
@@ -727,7 +732,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "permissions",
         group: "behavior",
         icon: "mdi:shield-account",
-        color: "#ef4444",
         title: this._t('settings.user_permissions'),
         description: this._t('settings.user_permissions_description'),
         summary: [
@@ -740,16 +744,14 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         page: "support",
         group: "support",
         icon: "mdi:heart-outline",
-        color: "#f59e0b",
         title: this._t('settings.support'),
         description: this._t('settings.support_description'),
         summary: [this._t('settings.optional')],
       },
       {
         page: "wall_tablet",
-        group: "behavior",
+        group: "device",
         icon: "mdi:tablet-dashboard",
-        color: "#64748b",
         title: this._t('kiosk.title'),
         description: this._t('kiosk.description'),
         summary: [
@@ -767,7 +769,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         class="settings-nav-item"
         type="button"
         data-settings-page=${item.page}
-        style=${`--settings-item-color: ${item.group === 'support' ? '#f59e0b' : item.group === 'general' ? 'var(--primary-color)' : item.group === 'content' ? '#8b5cf6' : '#0f9f8f'};`}
+        style=${`--settings-item-color: ${SETTINGS_GROUP_COLORS[item.group]};`}
         @click=${() => this._openSettingsPage(item.page)}
       >
         <div class="settings-nav-icon">
@@ -913,6 +915,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       : undefined;
     const title = homeDetail?.title || item.title;
     const description = homeDetail?.description || item.description;
+    this._settingsDetailHeading = { title, description };
     const backLabel = homeDetail?.backLabel || returnItem?.title || this._t('settings.all_settings');
     const backAction = homeDetail
       ? this._backFromHomeSettingsDetail
@@ -922,7 +925,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
 
     return html`
       <div class="editor-container settings-detail-editor"
-        style=${`--dd-settings-accent: ${item.group === 'support' ? '#f59e0b' : item.group === 'general' ? 'var(--primary-color)' : item.group === 'content' ? '#8b5cf6' : '#0f9f8f'};`}>
+        style=${`--dd-settings-accent: ${SETTINGS_GROUP_COLORS[item.group]};`}>
         <div class="settings-detail-toolbar">
           <button class="settings-back-button" type="button" @click=${backAction}>
             <ha-icon icon="mdi:arrow-left"></ha-icon>
@@ -984,12 +987,28 @@ export class DwainsDashboardStrategyEditor extends LitElement {
     }
   }
 
-  /** Settings pages already provide a heading in their toolbar.
-   * Keep semantic section labels without rendering a second visual heading
-   * or nesting cards around the native Home Assistant controls. */
-  private _renderSettingsPanel(_icon: string, title: string, _description: string, content: unknown) {
+  /**
+   * A section of a settings page. The toolbar already shows the title and
+   * description of the page, so a section only repeats what differs from
+   * them: on a page with more than one section every section has a title.
+   */
+  private _renderSettingsPanel(icon: string, title: string, description: string, content: unknown) {
+    const heading = this._settingsDetailHeading;
+    const showTitle = title !== heading?.title;
+    const showDescription = Boolean(description) && description !== heading?.description;
     return html`
       <section class="dd-settings-section" aria-label=${title}>
+        ${showTitle || showDescription ? html`
+          <div class="dd-settings-section-head">
+            ${showTitle ? html`
+              <h3 class="dd-settings-section-title">
+                <ha-icon icon=${icon} aria-hidden="true"></ha-icon>
+                <span>${title}</span>
+              </h3>
+            ` : nothing}
+            ${showDescription ? html`<p class="dd-settings-section-description">${description}</p>` : nothing}
+          </div>
+        ` : nothing}
         <div class="dd-settings-section-content">${content}</div>
       </section>
     `;
@@ -1567,7 +1586,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
               this._toggleRestrictNonAdminDashboardSettings
             )}
           </div>
-          
         </div>
       `
     );
@@ -2167,6 +2185,11 @@ export class DwainsDashboardStrategyEditor extends LitElement {
                     ` : nothing}
                   </span>
                   <span class="area-entity-section-actions">
+                    ${allGroupEntities.length ? this._renderVisibilityButton(
+                      groupVisibilityState,
+                      hidesOnToggle(groupVisibilityState) ? this._t('settings.hide_group') : this._t('settings.show_group'),
+                      () => this._setAreaEntityGroupHidden(group, allGroupEntities, hidesOnToggle(groupVisibilityState))
+                    ) : nothing}
                     <ha-icon-button
                       .label=${this._t('settings.move_up')}
                       .path=${mdiArrowUp}
@@ -2179,11 +2202,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
                       .disabled=${groupIndex === groupedSections.length - 1}
                       @click=${(event: Event) => this._moveEntitySection(event, storedGroupedSections, groupIndex, 1)}
                     ></ha-icon-button>
-                    ${allGroupEntities.length ? this._renderVisibilityButton(
-                      groupVisibilityState,
-                      hidesOnToggle(groupVisibilityState) ? this._t('settings.hide_group') : this._t('settings.show_group'),
-                      () => this._setAreaEntityGroupHidden(group, allGroupEntities, hidesOnToggle(groupVisibilityState))
-                    ) : nothing}
                     <button
                       class="area-entity-section-handle"
                       type="button"
@@ -2540,6 +2558,16 @@ export class DwainsDashboardStrategyEditor extends LitElement {
                     ><ha-svg-icon class="home-section-detail-chevron" .path=${mdiChevronRight}></ha-svg-icon></button>
                   ` : nothing}
                   <div class="home-section-actions" @click=${(event: Event) => event.stopPropagation()}>
+                    <button
+                      class="home-section-toggle ${enabled ? 'enabled' : ''}"
+                      type="button"
+                      title=${enabled ? this._t('settings.hide_section') : this._t('settings.show_section')}
+                      aria-label=${enabled ? this._t('settings.hide_section') : this._t('settings.show_section')}
+                      aria-pressed=${enabled ? 'true' : 'false'}
+                      @click=${() => this._toggleHomeSectionEnabled(section)}
+                    >
+                      <ha-icon icon=${enabled ? 'mdi:eye-outline' : 'mdi:eye-off-outline'}></ha-icon>
+                    </button>
                     <ha-icon-button
                       .label=${this._t('settings.move_up')}
                       .path=${mdiArrowUp}
@@ -2551,12 +2579,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
                       .path=${mdiArrowDown}
                       .disabled=${index === order.length - 1}
                       @click=${() => this._moveHomeSection(section, 1)}
-                    ></ha-icon-button>
-                    <ha-icon-button
-                      .label=${enabled ? this._t('settings.hide_section') : this._t('settings.show_section')}
-                      .path=${enabled ? mdiEyeOff : mdiEye}
-                      aria-pressed=${enabled ? 'true' : 'false'}
-                      @click=${() => this._toggleHomeSectionEnabled(section)}
                     ></ha-icon-button>
                   </div>
                 </div>
@@ -5454,6 +5476,16 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       /* The toolbar already names the page: avoid redundant nested headers/cards. */
       .dd-settings-section { min-width: 0; margin-bottom: 14px; }
       .dd-settings-section-content { min-width: 0; }
+      /* Most section contents keep the 16px side padding of the former panels. */
+      .dd-settings-section-head { display: grid; gap: 4px; margin: 0 16px 10px; }
+      .dd-settings-section-title {
+        display: flex; align-items: center; gap: 8px; margin: 0;
+        font-size: 14px; font-weight: 650; line-height: 1.3; color: var(--primary-text-color);
+      }
+      .dd-settings-section-title ha-icon { --mdc-icon-size: 18px; color: var(--dd-settings-accent, var(--primary-color)); }
+      .dd-settings-section-description { margin: 0; color: var(--secondary-text-color); font-size: 12px; line-height: 1.4; }
+      /* Inside the joined list of the header page the heading sits in the card. */
+      .settings-page-header .dd-settings-section-head { margin: 0; padding: 12px 12px 0; }
       /* The four header/status switches form one continuous settings list. */
       .settings-page-header {
         overflow: hidden;
@@ -6587,7 +6619,6 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       }
 
       .area-entity-layout-copy span,
-      .area-energy-sensors-description,
       .entity-name small {
         color: var(--secondary-text-color);
         font-size: 12px;
