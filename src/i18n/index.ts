@@ -1,6 +1,6 @@
 import { en, type TranslationDictionary, type TranslationKey } from './locales/en';
 
-export const SUPPORTED_LANGUAGES = ['en', 'nl', 'de', 'fr', 'es', 'it', 'pt-br', 'zh-hans', 'zh-hant', 'ru'] as const;
+export const SUPPORTED_LANGUAGES = ['en', 'cs', 'nl', 'de', 'fr', 'es', 'it', 'pt-br', 'zh-hans', 'zh-hant', 'ru'] as const;
 
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
@@ -9,6 +9,7 @@ type LoadableLanguage = Exclude<SupportedLanguage, 'en'>;
 // English is bundled as the fallback. Other languages are loaded on demand, so
 // every user only downloads and parses the language they actually use.
 const LOADERS: Record<LoadableLanguage, () => Promise<TranslationDictionary>> = {
+  cs: () => import('./locales/cs').then((m) => m.cs),
   nl: () => import('./locales/nl').then((m) => m.nl),
   de: () => import('./locales/de').then((m) => m.de),
   fr: () => import('./locales/fr').then((m) => m.fr),
