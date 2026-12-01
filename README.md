@@ -48,6 +48,7 @@ See the [screenshot gallery](docs/screenshots.md) for room controls, wall tablet
 - [Navigation](docs/navigation.md)
 - [Dashboard settings](docs/dashboard-settings.md)
 - [Home page](docs/home-page.md)
+- [Edit mode](docs/edit-mode.md)
 - [Areas](docs/areas.md)
 - [Devices](docs/devices.md)
 - [Blueprints](docs/blueprints.md)
@@ -57,7 +58,7 @@ See the [screenshot gallery](docs/screenshots.md) for room controls, wall tablet
 
 ## Status
 
-Current release: `1.16.1`
+Current release: `1.17.0`
 
 ## Community And Support
 
