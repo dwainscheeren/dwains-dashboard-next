@@ -1,0 +1,1 @@
+function e(e,t,o,s=window){const i=s.history.state,n=i?.dialog===e;if(t(),!n)return void o();let r=0,a=!1;const p=()=>{a||(a=!0,s.removeEventListener("popstate",v),s.clearTimeout(r),o())},v=()=>{s.removeEventListener("popstate",v),s.setTimeout(p,0)};s.addEventListener("popstate",v),r=s.setTimeout(p,1e3)}export{e as c};
