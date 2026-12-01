@@ -248,6 +248,8 @@ export const en = {
   'home.no_areas_text': 'Create areas in Home Assistant to get a page for every room.',
   'home.set_up_areas': 'Set up areas',
 
+  'status.power_usage': 'Power usage',
+
   'status.light_on.one': '{count} light on',
   'status.light_on.other': '{count} lights on',
   'status.switch_on.one': '{count} switch on',
@@ -386,6 +388,11 @@ export const en = {
   'blueprint.remove_entry': 'Remove entry',
   'blueprint.select_entity_first': 'Choose an entity for {name} first.',
   'blueprint.complete_entry_required': 'Add at least one entry to {name} and choose an entity for each entry.',
+  'replacement.wrong_type': '{name} is not a replace-card blueprint. Add it as a page with Add blueprint.',
+  'replacement.paste_hint': 'Paste the full YAML of a replace-card blueprint here.',
+  'replacement.url_hint': 'Paste the URL of a replace-card blueprint, for example its YAML file or its folder on GitHub.',
+  'replacement.select_domain': 'Choose a domain',
+  'blueprint.replacement_hint': 'A blueprint that replaces cards works here too. You then choose which cards it replaces.',
   'replacement.all_domains': 'All domains',
   'replacement.choose_domain': 'Choose the domain this blueprint should replace cards for.',
   'replacement.domain_mismatch': '{name} is made for {other}, not for {domain}. Choose a blueprint for {domain}.',
@@ -731,6 +738,8 @@ export const en = {
   'home_card.device_groups.description': 'Status cards such as lights, switches, covers and motion.',
 
   'error.notifications_load': 'Could not load Home Assistant persistent notifications.',
+  'error.part_load': 'This part could not be loaded, probably because Dwains Dashboard Next was updated. Reload the page.',
+  'common.reload': 'Reload',
   'error.settings_conflict': 'Some of these settings changed elsewhere. Close settings, discard this draft, and reopen to edit the current settings.',
   'error.settings_save': 'Could not save dashboard settings: {error}',
   'error.notification_dismiss': 'Could not dismiss this notification.',

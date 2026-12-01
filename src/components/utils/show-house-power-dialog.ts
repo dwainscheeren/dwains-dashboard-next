@@ -1,4 +1,4 @@
-import { fireEvent } from "./fire-event";
+import { showLoadedDialog } from "./load-later";
 import type { HousePowerDialogParams } from "../dwains-house-power-dialog";
 
 const DIALOG_TAG = "dwains-dashboard-next-house-power-dialog";
@@ -24,11 +24,7 @@ export const showHousePowerDialog = (
 
   element.addEventListener("dialog-closed", dialogClosedHandler);
 
-  fireEvent(element, "show-dialog", {
-    dialogTag: DIALOG_TAG,
-    dialogImport: loadHousePowerDialog,
-    dialogParams,
-  });
+  void showLoadedDialog(element, DIALOG_TAG, loadHousePowerDialog, dialogParams);
 
   // Fallback in case the dialog-closed event does not reach the element.
   setTimeout(() => {

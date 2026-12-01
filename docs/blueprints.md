@@ -4,12 +4,28 @@ Blueprints let you install reusable dashboard pages and card replacements.
 
 ## Install Blueprints
 
+There are two kinds of blueprints, and both can be picked from a gallery, loaded from a URL or pasted as YAML:
+
+- **Page blueprints** are added with **Add blueprint**.
+- **Replace-card blueprints** are added in **Dashboard settings > Blueprint replacements > Assign replacement**. When you paste one or load it from a URL in Add blueprint, this dialog opens by itself.
+
+A URL can be the link to the YAML itself, or the address of the file or its folder on GitHub, or of a gist.
+
+### Add a Page
+
 1. Open the Add blueprint dialog.
-2. Choose a blueprint from the gallery, paste YAML, or load from a URL.
+2. Choose a blueprint from the gallery, load it from a URL or paste the YAML.
 3. Fill in the required fields.
 4. Save.
 
-The gallery only lists page blueprints and has a search field. Replace-card blueprints are assigned on the Blueprint replacements settings page.
+### Replace Cards
+
+1. Open **Dashboard settings > Blueprint replacements** and choose **Assign replacement**.
+2. Choose a blueprint from the gallery, load your own from a URL or paste the YAML.
+3. Choose the domain whose cards it replaces, such as lights or covers. With your own blueprint you can choose every domain in your house.
+4. Choose **Apply** and save the settings.
+
+A message shows which custom cards the blueprint needs that are not installed yet.
 
 ## Page Blueprints
 
@@ -19,7 +35,7 @@ Page blueprints add complete pages to the More pages section.
 
 Replacement blueprints can replace generated entity cards for domains such as lights, covers or climate.
 
-The Blueprint replacements settings page lists every domain replacement. Use the switch to turn one off for a while, the pencil to pick another blueprint or change its inputs, or the delete button to go back to the standard cards. Assign replacement opens a dialog where you filter the gallery by domain. A domain can have one replacement at a time.
+The Blueprint replacements settings page lists every domain replacement. Use the switch to turn one off for a while, the pencil to pick another blueprint or change its inputs, or the delete button to go back to the standard cards. Assign replacement opens a dialog with the gallery, a field for a URL and a field for YAML. A domain can have one replacement at a time.
 
 ## Writing Blueprints
 
@@ -80,6 +96,29 @@ An `entity-picker` without `default` is required: the blueprint cannot be saved 
 
 - `entity_domain: sensor` only offers entities of that domain.
 - `suggest_entity: sensor.waste_paper` preselects that entity when it exists. With `entity_domain` set, `suggest_entity: waste_paper` works as well.
+
+### Replacement Values
+
+In the `card:` of a replace-card blueprint these are filled in for every entity whose card is replaced. They are not inputs, so the user does not see them:
+
+| Placeholder | Value |
+| --- | --- |
+| `$replace_with_input_entity$` | The entity id. |
+| `$replace_with_input_name$` | The name of the entity. |
+| `$replace_with_input_domain$` | The domain, such as `light`. |
+| `$replace_with_input_device_class$` | The device class, or nothing. |
+| `$replace_with_input_area$` | The name of the area. |
+
+```yaml
+blueprint:
+  name: My light card
+  type: replace-card
+card:
+  type: tile
+  entity: $replace_with_input_entity$
+  features:
+    - type: light-brightness
+```
 
 ### Entity Lists
 

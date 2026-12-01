@@ -6,20 +6,27 @@ import type { HomeAssistant } from '../types/home-assistant';
 import type { BlueprintReplacementAssignment, DwainsDashboardConfig } from '../types/strategy';
 import {
   blueprintText,
+  collectCustomCardTypes,
   defaultValues,
+  isReplacementBlueprint,
   parseBlueprintYaml,
   type ParsedBlueprint,
 } from '../utils/blueprints';
+import { BlueprintSourceError, fetchBlueprint } from '../utils/blueprint-source';
 import { domainReplacementEntries, setDomainReplacement } from '../utils/blueprint-replacements';
 import { getDomainName } from '../utils/domain-names';
 import { ddLang, ddLocalize } from '../utils/localize';
 
 interface ReplacementManagerParams {
   config: DwainsDashboardConfig;
-  onSave: (config: DwainsDashboardConfig) => void;
+  onSave: (config: DwainsDashboardConfig, domain: string, assignment: BlueprintReplacementAssignment) => void;
   /** Domain of an existing replacement to edit. */
   initialDomain?: string;
+  /** A blueprint that was pasted or loaded before this dialog opened. */
+  blueprint?: { text: string; source: string };
 }
+
+type SourceMode = 'gallery' | 'url' | 'paste';
 
 interface GalleryItem {
   name: string;
@@ -58,6 +65,12 @@ const SYNTHETIC_INPUTS = new Set([
   'replace_with_input_area',
 ]);
 
+// Entities without a card of their own on the room and device pages.
+const NO_CARD_DOMAINS: ReadonlySet<string> = new Set([
+  'zone', 'sun', 'automation', 'persistent_notification', 'conversation', 'tts', 'stt', 'wake_word', 'ai_task',
+  'weather', 'calendar', 'event', 'image', 'notify', 'tag', 'todo', 'update', 'timer', 'schedule', 'counter',
+]);
+
 /**
  * Assigns a replace-card blueprint to a domain, or edits the blueprint of an
  * existing domain replacement. The list of replacements lives on the settings
@@ -78,6 +91,10 @@ export class DwainsReplacementManagerDialog extends LitElement {
   @state() private _galleryLoading = false;
   @state() private _galleryError = '';
   @state() private _search = '';
+  @state() private _mode: SourceMode = 'gallery';
+  @state() private _url = '';
+  @state() private _yamlText = '';
+  @state() private _loadingUrl = false;
   @state() private _selected?: GalleryItem;
   @state() private _parsed?: ParsedBlueprint;
   @state() private _inputs: Record<string, any> = {};
@@ -101,7 +118,15 @@ export class DwainsReplacementManagerDialog extends LitElement {
     this._parsed = undefined;
     this._inputs = {};
     this._error = '';
-    if (params.initialDomain) this._selectCurrentAssignment(params.initialDomain);
+    this._mode = 'gallery';
+    this._url = '';
+    this._yamlText = '';
+    if (params.blueprint) {
+      this._mode = params.blueprint.source ? 'url' : 'paste';
+      this._url = params.blueprint.source;
+      this._yamlText = params.blueprint.text;
+      this._useBlueprint(params.blueprint.text, params.blueprint.source);
+    } else if (params.initialDomain) this._selectCurrentAssignment(params.initialDomain);
     this._open = true;
     void this._loadGallery();
   }
@@ -146,18 +171,160 @@ export class DwainsReplacementManagerDialog extends LitElement {
             <span>${this._t('replacement.domain')}</span>
             ${this._renderDomainControl()}
           </label>
-          <label class="control-block">
-            <span>${this._t('replacement.search')}</span>
-            <input
-              class="search"
-              type="search"
-              .value=${this._search}
-              @input=${(e: Event) => (this._search = (e.target as HTMLInputElement).value)}
-            />
-          </label>
+          ${this._mode === 'gallery' ? html`
+            <label class="control-block">
+              <span>${this._t('replacement.search')}</span>
+              <input
+                class="search"
+                type="search"
+                .value=${this._search}
+                @input=${(e: Event) => (this._search = (e.target as HTMLInputElement).value)}
+              />
+            </label>
+          ` : nothing}
         </div>
+        ${this._renderSourceTabs()}
         ${this._error ? html`<div class="error" role="alert">${this._error}</div>` : nothing}
         ${conflict ? html`<div class="error" role="alert">${conflict}</div>` : nothing}
+        ${this._mode === 'gallery' ? this._renderGallery() : this._mode === 'url' ? this._renderUrl() : this._renderPaste()}
+
+        ${this._selected ? this._renderSelectedBlueprint() : nothing}
+      </section>
+    `;
+  }
+
+  private _renderSourceTabs() {
+    const tabs: Array<[SourceMode, string, string]> = [
+      ['gallery', 'mdi:view-grid-outline', this._t('blueprint.tab_gallery')],
+      ['url', 'mdi:link-variant', this._t('blueprint.tab_url')],
+      ['paste', 'mdi:content-paste', this._t('blueprint.tab_paste')],
+    ];
+    return html`
+      <div class="tabs" role="group">
+        ${tabs.map(([mode, icon, label]) => html`
+          <button
+            type="button"
+            class="tab ${this._mode === mode ? 'active' : ''}"
+            aria-pressed=${this._mode === mode ? 'true' : 'false'}
+            @click=${() => this._setMode(mode)}
+          ><ha-icon icon=${icon}></ha-icon>${label}</button>
+        `)}
+      </div>
+    `;
+  }
+
+  private _setMode(mode: SourceMode): void {
+    this._mode = mode;
+    this._error = '';
+  }
+
+  private _renderUrl() {
+    return html`
+      <p class="hint">${this._t('replacement.url_hint')}</p>
+      <div class="source-row">
+        <input
+          class="search"
+          type="url"
+          aria-label=${this._t('blueprint.tab_url')}
+          placeholder="https://github.com/..."
+          .value=${this._url}
+          @input=${(e: Event) => (this._url = (e.target as HTMLInputElement).value)}
+          @keydown=${(e: KeyboardEvent) => { if (e.key === 'Enter' && this._url.trim()) void this._loadFromUrl(); }}
+        />
+        <ha-button appearance="accent" ?disabled=${!this._url.trim() || this._loadingUrl} @click=${this._loadFromUrl}>
+          ${this._t(this._loadingUrl ? 'blueprint.loading' : 'blueprint.fetch')}
+        </ha-button>
+      </div>
+    `;
+  }
+
+  private _renderPaste() {
+    return html`
+      <p class="hint">${this._t('replacement.paste_hint')}</p>
+      <textarea
+        class="yaml"
+        spellcheck="false"
+        aria-label=${this._t('blueprint.tab_paste')}
+        placeholder="blueprint:&#10;  name: ...&#10;  type: replace-card&#10;card:&#10;  type: ...&#10;  entity: $replace_with_input_entity$"
+        .value=${this._yamlText}
+        @input=${(e: Event) => (this._yamlText = (e.target as HTMLTextAreaElement).value)}
+      ></textarea>
+      <div class="source-actions">
+        <ha-button appearance="accent" ?disabled=${!this._yamlText.trim()} @click=${() => this._useBlueprint(this._yamlText, '')}>
+          ${this._t('common.next')}
+        </ha-button>
+      </div>
+    `;
+  }
+
+  private _loadFromUrl = async (): Promise<void> => {
+    const url = this._url.trim();
+    this._error = '';
+    this._loadingUrl = true;
+    try {
+      const { text } = await fetchBlueprint(url);
+      if (this._url.trim() === url) this._useBlueprint(text, url);
+    } catch (e: any) {
+      this._error = e instanceof BlueprintSourceError && e.code === 'invalid_url'
+        ? this._t('blueprint.invalid_url')
+        : this._t('replacement.load_failed', { name: url, error: String(e?.message || e) });
+    } finally {
+      this._loadingUrl = false;
+    }
+  };
+
+  /** Continue with a blueprint that is not from the gallery. Which cards it replaces is up to the user. */
+  private _useBlueprint(text: string, source: string): void {
+    this._error = '';
+    this._selected = undefined;
+    this._parsed = undefined;
+    this._inputs = {};
+    try {
+      const parsed = parseBlueprintYaml(text);
+      const name = blueprintText(parsed.meta, 'name', ddLang(this.hass)) || parsed.meta.name;
+      if (!isReplacementBlueprint(parsed)) {
+        this._error = this._t('replacement.wrong_type', { name });
+        return;
+      }
+      this._selected = { name, url: source, version: parsed.meta.version, custom_cards: parsed.meta.custom_cards };
+      this._parsed = parsed;
+      const current = this._editDomain ? this._assignment(this._editDomain) : undefined;
+      this._inputs = { ...defaultValues(parsed.meta), ...(current?.inputs || {}) };
+      if (!this._domain) this._domain = this._suggestedDomain(parsed);
+      void this.updateComplete.then(() =>
+        this.renderRoot.querySelector('.selected-blueprint')?.scrollIntoView({ block: 'nearest' }));
+    } catch (e: any) {
+      const error = String(e?.message || e);
+      this._error = source ? this._t('replacement.load_failed', { name: source, error }) : error;
+    }
+  }
+
+  /** The domain in the name of a blueprint, when there are entities of it. */
+  private _suggestedDomain(parsed: ParsedBlueprint): string {
+    const domain = inferBlueprintDomain({ name: parsed.meta.name, url: '' }, parsed);
+    return this._houseDomains().has(domain) && !this._assignment(domain) ? domain : '';
+  }
+
+  /** The domains of the entities in this house, except the ones that never get a card in a room. */
+  private _houseDomains(): Set<string> {
+    const domains = new Set<string>();
+    for (const entityId of Object.keys(this.hass?.states || {})) {
+      const domain = entityId.split('.')[0]!;
+      if (!NO_CARD_DOMAINS.has(domain)) domains.add(domain);
+    }
+    return domains;
+  }
+
+  private _missingCards(): string[] {
+    if (!this._parsed) return [];
+    const needed = new Set([...(this._parsed.meta.custom_cards || []), ...collectCustomCardTypes(this._parsed.card)]);
+    return [...needed]
+      .map(name => name.replace(/^custom:/, ''))
+      .filter(tag => tag !== 'dwains-flexbox-card' && tag.includes('-') && !customElements.get(tag));
+  }
+
+  private _renderGallery() {
+    return html`
         ${this._galleryLoading ? html`<div class="loading">${this._t('common.loading')}</div>` : nothing}
         ${this._galleryError ? html`<div class="error">${this._galleryError}</div>` : nothing}
 
@@ -182,9 +349,6 @@ export class DwainsReplacementManagerDialog extends LitElement {
             `
           )}
         </div>
-
-        ${this._selected ? this._renderSelectedBlueprint() : nothing}
-      </section>
     `;
   }
 
@@ -204,6 +368,7 @@ export class DwainsReplacementManagerDialog extends LitElement {
 
   private _renderSelectedBlueprint() {
     const inputKeys = this._editableInputKeys();
+    const missing = this._missingCards();
     return html`
       <div class="selected-blueprint">
         <div class="selected-header">
@@ -222,6 +387,9 @@ export class DwainsReplacementManagerDialog extends LitElement {
         </div>
 
         ${this._loadingBlueprint ? html`<div class="loading">${this._t('replacement.loading_blueprint')}</div>` : nothing}
+        ${missing.length ? html`<div class="warn" role="status">
+          <ha-icon icon="mdi:alert"></ha-icon><span>${this._t('blueprint.missing_cards', { cards: missing.join(', ') })}</span>
+        </div>` : nothing}
         <div class="hint">
           ${this._domain
             ? this._t('replacement.applies_to', { domain: getDomainName(this.hass, this._domain) })
@@ -304,8 +472,8 @@ export class DwainsReplacementManagerDialog extends LitElement {
   private _setDomain(domain: string): void {
     this._domain = domain;
     this._error = '';
-    // A blueprint made for another domain no longer fits.
-    const selectedDomain = this._selected ? inferBlueprintDomain(this._selected, this._parsed) : '';
+    // A blueprint from the gallery that was made for another domain no longer fits.
+    const selectedDomain = this._selected && this._mode === 'gallery' ? inferBlueprintDomain(this._selected, this._parsed) : '';
     if (domain && selectedDomain && selectedDomain !== domain) {
       this._selected = undefined;
       this._parsed = undefined;
@@ -367,7 +535,7 @@ export class DwainsReplacementManagerDialog extends LitElement {
       enabled: this._assignment(target)?.enabled ?? true,
     };
     const replacements = setDomainReplacement(this._config!.blueprint_replacements, target, assignment);
-    this._params?.onSave({ ...this._config!, blueprint_replacements: replacements });
+    this._params?.onSave({ ...this._config!, blueprint_replacements: replacements }, target, assignment);
     this.closeDialog();
   };
 
@@ -391,10 +559,11 @@ export class DwainsReplacementManagerDialog extends LitElement {
     });
     domainReplacementEntries(this._config?.blueprint_replacements).forEach((entry) => domains.add(entry.domain));
     if (this._domain) domains.add(this._domain);
+    if (this._mode !== 'gallery') this._houseDomains().forEach((domain) => domains.add(domain));
     const options = Array.from(domains)
       .map((domain) => ({ value: domain, label: getDomainName(this.hass, domain) }))
       .sort((a, b) => a.label.localeCompare(b.label));
-    return [{ value: '', label: this._t('replacement.all_domains') }, ...options];
+    return [{ value: '', label: this._t(this._mode === 'gallery' ? 'replacement.all_domains' : 'replacement.select_domain') }, ...options];
   }
 
   private _canApply(): boolean {
@@ -514,6 +683,86 @@ export class DwainsReplacementManagerDialog extends LitElement {
     select:disabled {
       opacity: 0.7;
     }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .tab {
+      flex: 1 1 120px;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border: 1px solid var(--divider-color);
+      border-radius: 8px;
+      background: var(--card-background-color);
+      color: var(--primary-text-color);
+      font: inherit;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .tab.active {
+      border-color: var(--primary-color);
+      background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+      color: var(--primary-color);
+    }
+    .tab:focus-visible {
+      outline: 2px solid var(--primary-color);
+      outline-offset: 2px;
+    }
+    .tab ha-icon {
+      --mdc-icon-size: 18px;
+    }
+    p.hint {
+      margin: 0 0 8px;
+    }
+    .source-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .source-row .search {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .source-actions {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 8px;
+    }
+    .yaml {
+      width: 100%;
+      min-height: 200px;
+      box-sizing: border-box;
+      resize: vertical;
+      padding: 12px;
+      border: 1px solid var(--divider-color);
+      border-radius: 8px;
+      background: var(--code-editor-background-color, var(--card-background-color));
+      color: var(--primary-text-color);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .warn {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 8px 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--warning-color, #ffa600) 16%, transparent);
+      font-size: 13px;
+    }
+    .warn ha-icon {
+      --mdc-icon-size: 18px;
+      flex: 0 0 auto;
+      color: var(--warning-color, #ffa600);
+    }
     .loading {
       margin-bottom: 8px;
       color: var(--secondary-text-color);
@@ -632,8 +881,9 @@ function isPopupBlueprint(item: any): boolean {
 export function openReplacementManager(
   hass: HomeAssistant,
   config: DwainsDashboardConfig,
-  onSave: (config: DwainsDashboardConfig) => void,
-  initialDomain?: string
+  onSave: ReplacementManagerParams['onSave'],
+  initialDomain?: string,
+  blueprint?: ReplacementManagerParams['blueprint']
 ): void {
   // Mount inside <home-assistant>, where Home Assistant mounts its own dialogs,
   // so cards and controls can reach the context it provides.
@@ -646,7 +896,7 @@ export function openReplacementManager(
     root.appendChild(dlg);
   }
   dlg.hass = hass;
-  dlg.showDialog({ config, onSave, initialDomain });
+  dlg.showDialog({ config, onSave, initialDomain, blueprint });
 }
 
 declare global {

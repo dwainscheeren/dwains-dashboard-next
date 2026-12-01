@@ -96,6 +96,7 @@ import { normalizeHomeScenes, resolveHomeSceneItems, type HomeSceneItem } from '
 import { formatEntityStateWithUnit, formatValueWithUnit } from '../utils/unit-format';
 import { showDomainEntitiesDialog } from './utils/show-domain-entities-dialog';
 import { showHousePowerDialog } from './utils/show-house-power-dialog';
+import { loadLater } from './utils/load-later';
 import { showCalendarDialog, showSetupDialog, showWeatherDialog } from './utils/show-dialogs';
 import './dwains-today-card';
 import { showCardEditorDialog } from './utils/show-card-editor-dialog';
@@ -2240,7 +2241,7 @@ export class DwainsLayoutCard extends LitElement {
         type="button"
         title=${this._weatherTitle(weatherEntity)}
         aria-label=${this._weatherTitle(weatherEntity)}
-        @click=${() => showWeatherDialog(this, { entityId: weatherEntity.entity_id })}
+        @click=${() => void this._openWeather(weatherEntity.entity_id)}
       >
         <span class="weather-icon-compact">
           <ha-icon icon=${weatherEntity.attributes.icon || 'mdi:weather-cloudy'}></ha-icon>
@@ -2891,7 +2892,7 @@ export class DwainsLayoutCard extends LitElement {
                   type="button"
                   title=${this._weatherTitle(weatherEntity)}
                   aria-label=${this._weatherTitle(weatherEntity)}
-                  @click=${() => showWeatherDialog(this, { entityId: weatherEntity.entity_id })}
+                  @click=${() => void this._openWeather(weatherEntity.entity_id)}
                 >
                   <ha-icon icon=${weatherEntity.attributes.icon || 'mdi:weather-cloudy'}></ha-icon>
                   <span class="weather-temp">${weatherTemperature}</span>
@@ -2980,13 +2981,13 @@ export class DwainsLayoutCard extends LitElement {
           <span>${title}</span>
         </div>
         ${this._renderMobileSectionHeading('today', title, {
-          onSeeAll: () => showCalendarDialog(this, { calendars }),
+          onSeeAll: () => void showCalendarDialog(this, { calendars }),
         })}
         <dwains-dashboard-next-today-card
           .hass=${hass}
           .calendars=${this._stableList('calendars', calendars)}
           .lists=${this._stableList('lists', lists)}
-          @dd-open-calendar=${(event: CustomEvent<{ day?: Date }>) => showCalendarDialog(this, {
+          @dd-open-calendar=${(event: CustomEvent<{ day?: Date }>) => void showCalendarDialog(this, {
             calendars,
             ...(event.detail.day ? { day: event.detail.day } : {}),
           })}
@@ -6919,7 +6920,7 @@ export class DwainsLayoutCard extends LitElement {
       result.unshift({
         domain: 'wattage',
         count: 0,
-        name: 'Power usage',
+        name: ddLocalize(hass, 'status.power_usage'),
         value: totalWattage,
         icon: 'mdi:flash'
       });
@@ -7555,6 +7556,11 @@ export class DwainsLayoutCard extends LitElement {
     });
   }
 
+  /** The forecast, or the details of Home Assistant when it can not be loaded. */
+  private async _openWeather(entityId: string): Promise<void> {
+    if (!await showWeatherDialog(this, { entityId })) this._showMoreInfo(entityId);
+  }
+
   private _showMoreInfo(entityId: string) {
     // The details can control the entity as well, so a locked one stays closed.
     if (entityGuard(this.config?.settings, entityId, this._childLocked(), this.hass?.states) === 'locked') {
@@ -7625,7 +7631,7 @@ export class DwainsLayoutCard extends LitElement {
       this._setupAreasDisplay(this.config.areas_display),
       ddLocale(this.hass)
     );
-    showSetupDialog(this, {
+    void showSetupDialog(this, {
       areas,
       initial: choices,
       dashSegment: this._dashSegment(),
@@ -7656,12 +7662,25 @@ export class DwainsLayoutCard extends LitElement {
     this._openSetup();
   };
 
+  private _settingsEditorLoading = false;
+
+  private _loadSettingsEditor(): void {
+    if (this._settingsEditorLoading) return;
+    this._settingsEditorLoading = true;
+    void loadLater(this, loadStrategyEditor).then(loaded => {
+      this._settingsEditorLoading = false;
+      // Back to the dashboard instead of an empty page.
+      if (!loaded && this._selectedView === 'settings') this._closeSettingsPage();
+      else this.requestUpdate();
+    });
+  }
+
   private _syncSettingsEditor(): void {
     const editor = this.renderRoot?.querySelector('dwains-dashboard-next-strategy-editor') as any;
     if (!editor || !this.hass || !this.config) return;
     // Wait until the lazily loaded editor has upgraded.
     if (typeof editor.setConfig !== 'function') {
-      void loadStrategyEditor().then(() => this.requestUpdate());
+      this._loadSettingsEditor();
       return;
     }
 

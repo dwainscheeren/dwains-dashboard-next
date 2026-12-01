@@ -135,6 +135,15 @@ export function parseBlueprintYaml(text: string): ParsedBlueprint {
   return { meta, card: doc.card, raw: text };
 }
 
+/**
+ * A blueprint that replaces the cards of entities. Older ones do not say so,
+ * but fill in the entity of the card they replace.
+ */
+export function isReplacementBlueprint(blueprint: ParsedBlueprint): boolean {
+  const type = String(blueprint.meta.type || '').toLowerCase();
+  return type === 'replace-card' || blueprint.raw.includes('$replace_with_input_');
+}
+
 function normalizeInputs(input: any): Record<string, BlueprintInput> {
   const out: Record<string, BlueprintInput> = {};
   if (!input || typeof input !== 'object') return out;

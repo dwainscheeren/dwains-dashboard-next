@@ -250,6 +250,8 @@ export const ru = {
   'home.no_areas_text': 'Создайте помещения в Home Assistant, чтобы у каждой комнаты была своя страница.',
   'home.set_up_areas': 'Настроить помещения',
 
+  'status.power_usage': 'Энергопотребление',
+
   'status.light_on.one': '{count} включённый светильник',
   'status.light_on.other': '{count} включённого светильника',
   'status.switch_on.one': '{count} включённый переключатель',
@@ -388,6 +390,11 @@ export const ru = {
   'blueprint.remove_entry': 'Удалить запись',
   'blueprint.select_entity_first': 'Сначала выберите сущность для {name}.',
   'blueprint.complete_entry_required': 'Добавьте в {name} хотя бы одну запись и выберите сущность для каждой записи.',
+  'replacement.wrong_type': '{name} не является шаблоном replace-card. Добавьте его как страницу через Добавить шаблон.',
+  'replacement.paste_hint': 'Вставьте сюда полный YAML шаблона replace-card.',
+  'replacement.url_hint': 'Вставьте URL шаблона replace-card, например файла YAML или папки на GitHub.',
+  'replacement.select_domain': 'Выберите домен',
+  'blueprint.replacement_hint': 'Здесь можно добавить и шаблон, который заменяет карточки. Затем вы выберете, какие карточки он заменит.',
   'replacement.all_domains': 'Все домены',
   'replacement.choose_domain': 'Выберите домен, карточки которого должен заменять этот шаблон.',
   'replacement.domain_mismatch': '{name} создан для домена {other}, а не {domain}. Выберите шаблон для домена {domain}.',
@@ -733,6 +740,8 @@ export const ru = {
   'home_card.device_groups.description': 'Карточки состояния света, переключателей, приводов и движения.',
 
   'error.notifications_load': 'Не удалось загрузить сохраняемые уведомления Home Assistant.',
+  'error.part_load': 'Не удалось загрузить эту часть, вероятно, потому что Dwains Dashboard Next был обновлён. Перезагрузите страницу.',
+  'common.reload': 'Перезагрузить',
   'error.settings_conflict': 'Некоторые настройки изменились в другом сеансе. Закройте настройки, отмените этот черновик и откройте настройки снова.',
   'error.settings_save': 'Не удалось сохранить настройки панели: {error}',
   'error.notification_dismiss': 'Не удалось скрыть это уведомление.',

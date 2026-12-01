@@ -250,6 +250,8 @@ export const ptBR = {
   'home.no_areas_text': 'Crie áreas no Home Assistant para ter uma página para cada cômodo.',
   'home.set_up_areas': 'Configurar áreas',
 
+  'status.power_usage': 'Consumo de energia',
+
   'status.light_on.one': '{count} luz acesa',
   'status.light_on.other': '{count} luzes acesas',
   'status.switch_on.one': '{count} interruptor ligado',
@@ -388,6 +390,11 @@ export const ptBR = {
   'blueprint.remove_entry': 'Remover item',
   'blueprint.select_entity_first': 'Escolha primeiro uma entidade para {name}.',
   'blueprint.complete_entry_required': 'Adicione pelo menos um item a {name} e escolha uma entidade para cada item.',
+  'replacement.wrong_type': '{name} não é um blueprint replace-card. Adicione-o como página com Adicionar blueprint.',
+  'replacement.paste_hint': 'Cole aqui o YAML completo de um blueprint replace-card.',
+  'replacement.url_hint': 'Cole a URL de um blueprint replace-card, por exemplo o arquivo YAML ou a pasta no GitHub.',
+  'replacement.select_domain': 'Escolha um domínio',
+  'blueprint.replacement_hint': 'Um blueprint que substitui cartões também funciona aqui. Depois você escolhe quais cartões ele substitui.',
   'replacement.all_domains': 'Todos os domínios',
   'replacement.choose_domain': 'Escolha o domínio cujos cartões este blueprint deve substituir.',
   'replacement.domain_mismatch': '{name} foi feito para {other}, não para {domain}. Escolha um blueprint para {domain}.',
@@ -733,6 +740,8 @@ export const ptBR = {
   'home_card.device_groups.description': 'Cartões de status como luzes, interruptores, cortinas e movimento.',
 
   'error.notifications_load': 'Não foi possível carregar as notificações persistentes do Home Assistant.',
+  'error.part_load': 'Não foi possível carregar esta parte, provavelmente porque o Dwains Dashboard Next foi atualizado. Recarregue a página.',
+  'common.reload': 'Recarregar',
   'error.settings_conflict': 'Algumas configurações mudaram em outra sessão. Feche as configurações, descarte este rascunho e abra as configurações novamente.',
   'error.settings_save': 'Não foi possível salvar as configurações do painel: {error}',
   'error.notification_dismiss': 'Não foi possível dispensar esta notificação.',

@@ -264,6 +264,8 @@ export const cs = {
   'home.no_areas_text': 'Vytvořte oblasti v Home Assistantu a získejte stránku pro každou místnost.',
   'home.set_up_areas': 'Nastavit oblasti',
 
+  'status.power_usage': 'Spotřeba energie',
+
   'status.light_on.one': '{count} světlo zapnuto',
   'status.light_on.few': '{count} světla zapnuta',
   'status.light_on.other': '{count} světel zapnuto',
@@ -416,6 +418,11 @@ export const cs = {
   'blueprint.remove_entry': 'Odebrat položku',
   'blueprint.select_entity_first': 'Nejprve vyberte entitu pro {name}.',
   'blueprint.complete_entry_required': 'Přidejte alespoň jednu položku do {name} a vyberte pro ni entitu.',
+  'replacement.wrong_type': '{name} není blueprint typu replace-card. Přidejte jej jako stránku přes Přidat blueprint.',
+  'replacement.paste_hint': 'Zde vložte celý YAML kód blueprintu typu replace-card.',
+  'replacement.url_hint': 'Vložte adresu URL blueprintu typu replace-card, například jeho soubor YAML nebo složku na GitHubu.',
+  'replacement.select_domain': 'Vyberte doménu',
+  'blueprint.replacement_hint': 'Funguje zde i blueprint, který nahrazuje karty. Potom vyberete, které karty nahradí.',
   'replacement.all_domains': 'Všechny domény',
   'replacement.choose_domain': 'Vyberte doménu, pro kterou má tento blueprint nahradit karty.',
   'replacement.domain_mismatch': '{name} je určen pro {other}, nikoli pro {domain}. Vyberte blueprint pro {domain}.',
@@ -772,6 +779,8 @@ export const cs = {
   'home_card.device_groups.description': 'Stavové karty jako světla, spínače, stínění a pohyb.',
 
   'error.notifications_load': 'Nepodařilo se načíst trvalá oznámení z Home Assistanta.',
+  'error.part_load': 'Tuto část se nepodařilo načíst, pravděpodobně proto, že byl Dwains Dashboard Next aktualizován. Načtěte stránku znovu.',
+  'common.reload': 'Načíst znovu',
   'error.settings_conflict': 'Některá z těchto nastavení byla změněna jinde. Zavřete nastavení, zahoďte tento koncept a znovu jej otevřete pro úpravu aktuálního nastavení.',
   'error.settings_save': 'Nepodařilo se uložit nastavení ovládacího panelu: {error}',
   'error.notification_dismiss': 'Toto oznámení se nepodařilo zavřít.',

@@ -250,6 +250,8 @@ export const it = {
   'home.no_areas_text': 'Crea delle aree in Home Assistant per avere una pagina per ogni stanza.',
   'home.set_up_areas': 'Configura aree',
 
+  'status.power_usage': 'Consumo elettrico',
+
   'status.light_on.one': '{count} luce accesa',
   'status.light_on.other': '{count} luci accese',
   'status.switch_on.one': '{count} interruttore acceso',
@@ -388,6 +390,11 @@ export const it = {
   'blueprint.remove_entry': 'Rimuovi voce',
   'blueprint.select_entity_first': "Scegli prima un'entità per {name}.",
   'blueprint.complete_entry_required': "Aggiungi almeno una voce a {name} e scegli un'entità per ogni voce.",
+  'replacement.wrong_type': '{name} non è un blueprint replace-card. Aggiungilo come pagina con Aggiungi blueprint.',
+  'replacement.paste_hint': 'Incolla qui lo YAML completo di un blueprint replace-card.',
+  'replacement.url_hint': "Incolla l'URL di un blueprint replace-card, per esempio il file YAML o la cartella su GitHub.",
+  'replacement.select_domain': 'Scegli un dominio',
+  'blueprint.replacement_hint': 'Qui funziona anche un blueprint che sostituisce le schede. Poi scegli quali schede sostituisce.',
   'replacement.all_domains': 'Tutti i domini',
   'replacement.choose_domain': 'Scegli il dominio di cui questo blueprint deve sostituire le schede.',
   'replacement.domain_mismatch': '{name} è pensato per {other}, non per {domain}. Scegli un blueprint per {domain}.',
@@ -733,6 +740,8 @@ export const it = {
   'home_card.device_groups.description': 'Schede di stato per luci, interruttori, tapparelle e movimento.',
 
   'error.notifications_load': 'Impossibile caricare le notifiche persistenti di Home Assistant.',
+  'error.part_load': 'Impossibile caricare questa parte, probabilmente perché Dwains Dashboard Next è stato aggiornato. Ricarica la pagina.',
+  'common.reload': 'Ricarica',
   'error.settings_conflict': 'Alcune impostazioni sono cambiate altrove. Chiudi le impostazioni, scarta questa bozza e riaprile.',
   'error.settings_save': 'Impossibile salvare le impostazioni della dashboard: {error}',
   'error.notification_dismiss': 'Impossibile ignorare questa notifica.',

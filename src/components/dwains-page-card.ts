@@ -8,6 +8,8 @@ import { restrictNonAdminDashboardSettings } from '../utils/security';
 import { updateStoredDashboardStrategy } from '../utils/dashboard-config-store';
 import { CHILD_LOCK_CHANGED_EVENT, isChildLocked } from '../utils/child-lock';
 import { dashboardSegmentFromPath } from '../utils/wall-tablet';
+import { setDomainReplacement } from '../utils/blueprint-replacements';
+import { loadLater } from './utils/load-later';
 import { showBlueprintDialog } from './utils/show-blueprint-dialog';
 import { ensureBottomNav } from './dwains-bottom-nav';
 import { fireEvent } from './utils/fire-event';
@@ -128,8 +130,30 @@ export class DwainsPageCard extends LitElement {
         ]);
         if (ok) this._go(page.id);
       },
+      onReplacement: (blueprint) => void this._addReplacement(blueprint),
     });
   };
+
+  /** A blueprint that replaces cards: choose which ones, with the dialog of the settings. */
+  private async _addReplacement(blueprint: { text: string; source: string }): Promise<void> {
+    let dialog: typeof import('./dwains-replacement-manager-dialog') | undefined;
+    if (!await loadLater(this, async () => (dialog = await import('./dwains-replacement-manager-dialog')))) return;
+    const urlPath = this._dashSegment();
+    const stored = await this._hass
+      .callWS({ type: 'lovelace/config', ...(urlPath ? { url_path: urlPath } : {}) })
+      .catch(() => undefined);
+    dialog!.openReplacementManager(this._hass, stored?.strategy || {}, async (_config, domain, assignment) => {
+      try {
+        await updateStoredDashboardStrategy(this._hass, urlPath, (strategy) => ({
+          ...strategy,
+          blueprint_replacements: setDomainReplacement(strategy?.blueprint_replacements, domain, assignment),
+        }));
+        this._go('home');
+      } catch (e) {
+        fireEvent(this, 'hass-notification', { message: this._t('layout.save_page_failed', { error: String(e) }) });
+      }
+    }, undefined, blueprint);
+  }
 
   private _editPage = () => {
     if (!this._canManageDashboard()) return;

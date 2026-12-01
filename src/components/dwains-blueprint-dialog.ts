@@ -6,8 +6,11 @@ import type { HomeAssistant } from "../types/home-assistant";
 import type { BlueprintPage } from "../types/strategy";
 import { fireEvent } from "./utils/fire-event";
 import { ddLang, ddLocalize } from "../utils/localize";
+import { BlueprintSourceError, fetchBlueprint } from "../utils/blueprint-source";
+import { closeDialogThenNavigate } from "../utils/dialog-history";
 import {
   blueprintText,
+  isReplacementBlueprint,
   parseBlueprintYaml,
   resolveBlueprintCard,
   collectCustomCardTypes,
@@ -23,6 +26,8 @@ export interface BlueprintDialogParams {
   page?: BlueprintPage;
   /** Callback met de resulterende pagina */
   onSave: (page: BlueprintPage) => void;
+  /** A blueprint that replaces cards was chosen instead of a page. */
+  onReplacement?: (blueprint: { text: string; source: string }) => void;
 }
 
 /** Eén item uit de blueprints.json-galerij. */
@@ -139,6 +144,13 @@ export class DwainsBlueprintDialog extends LitElement {
   }
 
   private _applyParsed(parsed: ParsedBlueprint): void {
+    const onReplacement = this._params?.onReplacement;
+    if (onReplacement && isReplacementBlueprint(parsed)) {
+      // It replaces cards instead of adding a page: choose what it replaces.
+      const source = this._source;
+      closeDialogThenNavigate(this.localName, () => this.closeDialog(), () => onReplacement({ text: parsed.raw, source }));
+      return;
+    }
     this._parsed = parsed;
     this._values = { ...defaultValues(parsed.meta), ...this._suggestedValues(parsed) };
     this._pageName = blueprintText(parsed.meta, "name", this._lang) || this._t("blueprint.new_page");
@@ -212,10 +224,7 @@ export class DwainsBlueprintDialog extends LitElement {
         }
         return;
       }
-      const raw = this._toRawUrl(source);
-      const resp = await fetch(raw, { redirect: "follow" });
-      if (!resp.ok) throw new Error(this._t("blueprint.fetch_failed", { status: resp.status }));
-      const text = await resp.text();
+      const { text } = await fetchBlueprint(source);
       if (source !== this._source) return;
       const parsed = parseBlueprintYaml(text);
       const newV = parsed.meta.version || "";
@@ -230,7 +239,7 @@ export class DwainsBlueprintDialog extends LitElement {
         this._updateMsg = this._t("blueprint.up_to_date", { version: curV || newV || "?" });
       }
     } catch (e: any) {
-      this._error = this._t("blueprint.load_failed", { error: String(e?.message || e) });
+      this._error = this._sourceErrorText(e);
     } finally {
       this._checking = false;
     }
@@ -298,51 +307,28 @@ export class DwainsBlueprintDialog extends LitElement {
     this._updateMsg = "";
   }
 
-  /** Zet een github.com tree/blob-URL om naar de ruwe page.yaml. */
-  private _toRawUrl(input: string): string {
-    let u = input.trim();
-    if (u.includes("github.com")) {
-      if (u.includes("/blob/")) {
-        u = u
-          .replace("github.com", "raw.githubusercontent.com")
-          .replace("/blob/", "/");
-      } else if (u.includes("/tree/")) {
-        u = u
-          .replace("github.com", "raw.githubusercontent.com")
-          .replace("/tree/", "/");
-        if (!/\.ya?ml$/i.test(u)) {
-          u = u.replace(/\/$/, "") + "/page.yaml";
-        }
-      }
-    }
-    return u;
-  }
-
   private async _loadFromUrl(): Promise<void> {
     this._error = "";
-    const raw = this._toRawUrl(this._url);
-    if (!raw) {
-      this._error = this._t("blueprint.invalid_url");
-      return;
-    }
     this._loadingUrl = true;
     try {
-      const resp = await fetch(raw, { redirect: "follow" });
-      if (!resp.ok) {
-        throw new Error(this._t("blueprint.fetch_failed", { status: resp.status }));
-      }
-      const text = await resp.text();
+      const { text } = await fetchBlueprint(this._url);
       this._yamlText = text;
-      this._source = this._url;
-      const parsed = parseBlueprintYaml(text);
-      this._applyParsed(parsed);
+      this._source = this._url.trim();
+      this._applyParsed(parseBlueprintYaml(text));
     } catch (e: any) {
-      this._error = this._t("blueprint.load_failed", {
-        error: String(e?.message || e),
-      });
+      this._error = this._sourceErrorText(e);
     } finally {
       this._loadingUrl = false;
     }
+  }
+
+  private _sourceErrorText(e: any): string {
+    if (e instanceof BlueprintSourceError) {
+      return e.code === "invalid_url"
+        ? this._t("blueprint.invalid_url")
+        : this._t("blueprint.load_failed", { error: this._t("blueprint.fetch_failed", { status: e.status }) });
+    }
+    return this._t("blueprint.load_failed", { error: String(e?.message || e) });
   }
 
   // ---- Galerij (blueprints.json) -------------------------------------------
@@ -589,6 +575,9 @@ export class DwainsBlueprintDialog extends LitElement {
         </button>
       </div>
 
+      ${this._params?.onReplacement && this._mode !== "gallery"
+        ? html`<p class="hint">${this._t("blueprint.replacement_hint")}</p>`
+        : nothing}
       ${this._mode === "gallery"
         ? this._renderGallery()
         : this._mode === "paste"

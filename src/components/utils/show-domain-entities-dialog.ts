@@ -1,4 +1,4 @@
-import { fireEvent } from "./fire-event";
+import { showLoadedDialog } from "./load-later";
 import type { DomainEntitiesDialogParams } from "../dwains-domain-entities-dialog";
 
 export const loadDomainEntitiesDialog = () =>
@@ -28,11 +28,7 @@ export const showDomainEntitiesDialog = (
 
   element.addEventListener("dialog-closed", dialogClosedHandler);
 
-  fireEvent(element, "show-dialog", {
-    dialogTag: "dwains-dashboard-next-domain-entities-dialog",
-    dialogImport: loadDomainEntitiesDialog,
-    dialogParams,
-  });
+  void showLoadedDialog(element, "dwains-dashboard-next-domain-entities-dialog", loadDomainEntitiesDialog, dialogParams);
 
   // Fallback timeout in case dialog close event doesn't fire
   setTimeout(() => {
