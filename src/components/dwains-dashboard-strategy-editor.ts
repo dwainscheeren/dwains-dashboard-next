@@ -26,6 +26,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { HassEntity, HomeAssistant } from "../types/home-assistant";
 import type { AreaCustomCard, AreaEntityLayout, AreaSortMode, DeviceConfig, DwainsDashboardConfig, DwainsDashboardSettings, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, LovelaceCardConfig, MasterActionConfirmationDomain } from "../types/strategy";
+import { rememberSettingsPage, restoreSettingsPage } from "../utils/settings-page-memory";
 import { openReplacementManager } from "./dwains-replacement-manager-dialog";
 import {
   AREA_STRATEGY_GROUPS,
@@ -192,21 +193,7 @@ interface HomeCameraSetting {
   state: string;
 }
 
-let rememberedSettingsPage: SettingsPageKey = "overview";
-let rememberedSettingsPageAt = 0;
-const SETTINGS_PAGE_RESTORE_MS = 8000;
 const UNGROUPED_ENTITY_DRAG_GROUP = '__ungrouped__';
-
-function restoreSettingsPage(): SettingsPageKey {
-  return Date.now() - rememberedSettingsPageAt < SETTINGS_PAGE_RESTORE_MS
-    ? rememberedSettingsPage
-    : "overview";
-}
-
-function rememberSettingsPage(page: SettingsPageKey): void {
-  rememberedSettingsPage = page;
-  rememberedSettingsPageAt = Date.now();
-}
 
 const SETTINGS_ICON_PATHS: Record<string, string> = {
   "mdi:card-account-details-star-outline": mdiCardAccountDetailsStarOutline,
@@ -360,7 +347,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
   private _alarmSearchFilter = '';
 
   @state()
-  private _settingsPage: SettingsPageKey = restoreSettingsPage();
+  private _settingsPage: SettingsPageKey = restoreSettingsPage<SettingsPageKey>();
 
   @state()
   private _homeSettingsDetail: 'overview' | 'house_information' | 'climate' | 'outdoor_climate' | 'cameras' | 'custom_cards' | 'scenes' | 'today' = 'overview';

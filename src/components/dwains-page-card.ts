@@ -1,8 +1,9 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { ifDefined } from 'lit/directives/if-defined.js';
 import memoizeOne from 'memoize-one';
 import type { BlueprintPage, DwainsDashboardSettings } from '../types/strategy';
-import { localizeBlueprintConfig } from '../utils/blueprints';
+import { localizeBlueprintConfig, parseBlueprintYaml } from '../utils/blueprints';
 import { ddLang, ddLocalize } from '../utils/localize';
 import { restrictNonAdminDashboardSettings } from '../utils/security';
 import { updateStoredDashboardStrategy } from '../utils/dashboard-config-store';
@@ -74,6 +75,21 @@ export class DwainsPageCard extends LitElement {
 
   // Blueprint pages keep {i18n: ...} texts, so they follow the viewer's language.
   private _localizedCard = memoizeOne((card: any, lang: string) => localizeBlueprintConfig(card, lang));
+
+  /** Pages use the whole width, unless the blueprint sets a `max_width`. */
+  private _pageStyle(page: BlueprintPage): string | undefined {
+    const maxWidth = this._maxWidth(page.blueprint);
+    return maxWidth ? `--dd-page-max-width: ${maxWidth}` : undefined;
+  }
+
+  private _maxWidth = memoizeOne((blueprint: string): string | undefined => {
+    if (!blueprint?.includes('max_width')) return undefined;
+    try {
+      return parseBlueprintYaml(blueprint).meta.maxWidth;
+    } catch {
+      return undefined;
+    }
+  });
 
   private _canManageDashboard(): boolean {
     return !restrictNonAdminDashboardSettings(this._hass, this._settings) &&
@@ -218,7 +234,7 @@ export class DwainsPageCard extends LitElement {
   private _renderPage() {
     const page = this._page!;
     return html`
-      <div class="page-wrap">
+      <div class="page-wrap" style=${ifDefined(this._pageStyle(page))}>
         <div class="page-toolbar">
           <div class="page-title">
             <ha-icon icon=${page.icon || 'mdi:puzzle'}></ha-icon>
@@ -259,8 +275,9 @@ export class DwainsPageCard extends LitElement {
       display: block;
     }
     .page-wrap {
-      max-width: 1100px;
+      max-width: var(--dd-page-max-width, none);
       margin: 0 auto;
+      box-sizing: border-box;
       padding: 8px 12px 24px;
       /* Set while the bottom navigation is shown on wide screens (wall tablet mode). */
       padding-bottom: var(--dd-next-bottom-nav-space, 24px);

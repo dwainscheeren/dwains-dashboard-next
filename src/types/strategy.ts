@@ -128,6 +128,13 @@ export interface DwainsDashboardSettings {
   home_climate_excluded_areas?: string[];
   /** Outdoor areas shown in the Outdoor climate card and left out of the indoor average. */
   home_outdoor_climate_areas?: string[];
+  /** Order of the house information cards. */
+  home_information_cards_order?: HomeInformationCardKey[];
+  /** Order of the to-do lists on Home, and the ones that are left out. */
+  home_todos_order?: string[];
+  home_todos_hidden?: string[];
+  /** Tiles on Home that are twice as wide, as `favorites:<entity>`, `areas:<area>` or `cameras:<entity>`. */
+  home_wide_tiles?: string[];
   home_camera_order?: string[];
   home_cameras_hidden?: string[];
   hidden_device_types?: string[];

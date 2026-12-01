@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BlueprintSourceError, fetchBlueprint, rawBlueprintUrl } from '../src/utils/blueprint-source';
-import { isReplacementBlueprint, parseBlueprintYaml } from '../src/utils/blueprints';
+import { isReplacementBlueprint, pageMaxWidth, parseBlueprintYaml } from '../src/utils/blueprints';
 
 describe('rawBlueprintUrl', () => {
   it('turns the address of a file on GitHub into the file itself', () => {
@@ -66,5 +66,22 @@ describe('isReplacementBlueprint', () => {
     expect(isReplacementBlueprint(parse('', '$replace_with_input_entity$'))).toBe(true);
     expect(isReplacementBlueprint(parse('  type: page\n', 'light.a'))).toBe(false);
     expect(isReplacementBlueprint(parse('', '$light$'))).toBe(false);
+  });
+});
+
+describe('pageMaxWidth', () => {
+  it('is the whole width unless the blueprint sets one', () => {
+    const parse = (line: string) => parseBlueprintYaml(`blueprint:\n  name: X\n${line}card:\n  type: markdown\n`).meta.maxWidth;
+    expect(parse('')).toBeUndefined();
+    expect(parse('  max_width: 1100\n')).toBe('1100px');
+    expect(parse('  max_width: 80rem\n')).toBe('80rem');
+    expect(parse('  max_width: none\n')).toBeUndefined();
+  });
+
+  it('only takes a length, so nothing else ends up in the style', () => {
+    expect(['900', '62.5em', '90%', '70ch', 1400].map(pageMaxWidth)).toEqual(['900px', '62.5em', '90%', '70ch', '1400px']);
+    for (const value of [0, -5, NaN, '', '0px', null, true, '100px; background: red', 'calc(100% - 1px)', 'var(--x)', '1e9px']) {
+      expect(pageMaxWidth(value), String(value)).toBeUndefined();
+    }
   });
 });

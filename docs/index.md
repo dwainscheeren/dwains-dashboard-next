@@ -53,6 +53,10 @@
     <strong>Home page</strong>
     <span>Configure home sections, cameras, house information and summaries.</span>
   </a>
+  <a class="doc-card" href="edit-mode.html">
+    <strong>Edit mode</strong>
+    <span>Arrange Home and your rooms by dragging tiles, like the icons on a phone.</span>
+  </a>
   <a class="doc-card" href="areas.html">
     <strong>Areas</strong>
     <span>Use area pages, quick controls, entity groups and custom area cards.</span>

@@ -53,6 +53,8 @@ Today shows what is left of the day: the events of your calendars, the to-do ite
 
 ## Sections
 
+Move, hide and add sections and tiles right on the page with the [edit mode](edit-mode.html), or in the settings.
+
 The home page can show these sections:
 
 - Now playing

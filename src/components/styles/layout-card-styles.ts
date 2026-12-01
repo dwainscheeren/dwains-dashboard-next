@@ -28,9 +28,7 @@ export const layoutCardStyles = css`
     .mobile-entity-action,
     .mobile-entity-select-action,
     .mobile-cover-action,
-    .mobile-entity-toggle,
-    .dd-add-card,
-    .dd-custom-card-wrap.editing {
+    .mobile-entity-toggle {
       user-select: none;
       -webkit-user-select: none;
       -webkit-tap-highlight-color: transparent;
@@ -2855,8 +2853,6 @@ export const layoutCardStyles = css`
       margin-top: 8px;
     }
 
-
-
     /* Area Info Badges */
     .area-info-badges {
       position: absolute;
@@ -3082,21 +3078,6 @@ export const layoutCardStyles = css`
       position: relative;
     }
 
-    .mobile-domain-group.group-editing {
-      border-radius: 8px;
-      transition: opacity 0.16s ease, outline-color 0.16s ease, background-color 0.16s ease;
-    }
-
-    .mobile-domain-group.group-dragging {
-      opacity: 0.46;
-    }
-
-    .mobile-domain-group.group-drag-over {
-      outline: 2px solid var(--primary-color);
-      outline-offset: 7px;
-      background: color-mix(in srgb, var(--primary-color) 5%, transparent);
-    }
-
     .mobile-domain-group:not(.menu-open) {
       contain: layout style paint;
     }
@@ -3127,40 +3108,6 @@ export const layoutCardStyles = css`
       align-items: center;
       gap: 2px;
       flex: 0 0 auto;
-    }
-
-    .mobile-domain-order-button,
-    .mobile-domain-drag-handle {
-      width: 30px;
-      height: 30px;
-      padding: 0;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border: 0;
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--secondary-background-color) 78%, transparent);
-      color: var(--secondary-text-color);
-      cursor: pointer;
-    }
-
-    .mobile-domain-drag-handle {
-      cursor: grab;
-      touch-action: none;
-    }
-
-    .mobile-domain-drag-handle:active {
-      cursor: grabbing;
-    }
-
-    .mobile-domain-order-button:disabled {
-      opacity: 0.28;
-      cursor: default;
-    }
-
-    .mobile-domain-order-button ha-icon,
-    .mobile-domain-drag-handle ha-icon {
-      --mdc-icon-size: 18px;
     }
 
     .mobile-layout-toggle {
@@ -3978,13 +3925,6 @@ export const layoutCardStyles = css`
       }
 
     @media (min-width: 769px) {
-      .area-view .dd-generated-card-wrap.editing,
-      .area-view .mobile-entities-section.layout-grid .dd-generated-card-wrap.editing {
-        width: 100%;
-        min-width: 0;
-        flex: none;
-        scroll-snap-align: none;
-      }
 
       .area-view .mobile-entities-section {
         gap: 28px;
@@ -4085,9 +4025,7 @@ export const layoutCardStyles = css`
       }
 
       .area-view .mobile-entity-rail .dd-custom-card-wrap,
-      .area-view .mobile-entity-rail .dd-domain-add-card,
-      .area-view .mobile-entities-section.layout-grid .mobile-entity-rail .dd-custom-card-wrap,
-      .area-view .mobile-entities-section.layout-grid .mobile-entity-rail .dd-domain-add-card {
+      .area-view .mobile-entities-section.layout-grid .mobile-entity-rail .dd-custom-card-wrap {
         width: 100%;
         min-width: 0;
         flex: none;
@@ -4155,19 +4093,6 @@ export const layoutCardStyles = css`
       margin: 12px 0 2px;
     }
 
-    .dd-custom-section.editing {
-      padding: 10px;
-      border: 1px dashed color-mix(in srgb, var(--primary-color) 28%, transparent);
-      border-radius: 12px;
-      background: color-mix(in srgb, var(--primary-color) 4%, transparent);
-    }
-
-    .dd-custom-section.drag-over {
-      border-color: var(--primary-color);
-      background: color-mix(in srgb, var(--primary-color) 10%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-color) 22%, transparent);
-    }
-
     .dd-custom-slot-head {
       display: flex;
       align-items: center;
@@ -4205,8 +4130,7 @@ export const layoutCardStyles = css`
       container-type: inline-size;
     }
 
-    .dd-custom-grid > .dd-custom-card-wrap,
-    .dd-custom-grid > .dd-add-card {
+    .dd-custom-grid > .dd-custom-card-wrap {
       --dd-card-default-column: span 4;
       grid-column: var(--dd-card-grid-column, var(--dd-card-default-column));
       min-height: var(--dd-card-grid-min-height, 0);
@@ -4218,187 +4142,7 @@ export const layoutCardStyles = css`
       border-radius: 12px;
     }
 
-    .dd-custom-card-wrap.editing {
-      outline: 1px solid color-mix(in srgb, var(--divider-color) 78%, transparent);
-      outline-offset: 2px;
-      cursor: grab;
-    }
-
-    .dd-generated-card-wrap {
-      display: contents;
-    }
-
-    .dd-generated-card-wrap.editing {
-      position: relative;
-      display: block;
-      box-sizing: border-box;
-      flex: 0 0 164px;
-      min-width: 0;
-      scroll-snap-align: start;
-      cursor: grab;
-      outline: 1px dashed color-mix(in srgb, var(--primary-color) 38%, var(--divider-color));
-      outline-offset: 2px;
-      border-radius: 12px;
-      transition: opacity 0.16s ease, outline-color 0.16s ease, transform 0.16s ease;
-    }
-
-    .dd-generated-card-wrap.editing > .mobile-entity-card,
-    .dd-generated-card-wrap.editing > .mobile-entity-replacement-card,
-    .dd-generated-card-wrap.editing > .mobile-todo-list-card {
-      width: 100%;
-      min-width: 0;
-      pointer-events: none;
-    }
-
-    .dd-generated-card-wrap.editing.is-hidden > :not(.dd-generated-card-toolbar) {
-      opacity: 0.38;
-      filter: saturate(0.45);
-    }
-
-    .dd-generated-card-wrap.editing.dragging {
-      opacity: 0.42;
-      cursor: grabbing;
-    }
-
-    .dd-generated-card-wrap.editing.drag-over {
-      outline-color: var(--primary-color);
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 14%, transparent);
-      transform: translateY(-2px);
-    }
-
-    .dd-generated-card-toolbar {
-      position: absolute;
-      top: 7px;
-      right: 7px;
-      z-index: 6;
-      display: flex;
-      gap: 4px;
-      padding: 3px;
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--card-background-color) 94%, transparent);
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-    }
-
-    .dd-generated-card-toolbar button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      padding: 0;
-      border: 0;
-      border-radius: 50%;
-      background: transparent;
-      color: var(--primary-text-color);
-      cursor: pointer;
-    }
-
-    .dd-generated-card-toolbar button:first-child {
-      color: var(--primary-color);
-      cursor: grab;
-    }
-
-    .dd-generated-card-toolbar button:hover,
-    .dd-generated-card-toolbar button:focus-visible {
-      background: color-mix(in srgb, var(--primary-color) 12%, transparent);
-      outline: none;
-    }
-
-    .dd-generated-card-toolbar ha-icon {
-      --mdc-icon-size: 17px;
-    }
-
-    .mobile-entities-section.layout-grid .dd-generated-card-wrap.editing {
-      width: 100%;
-      min-width: 0;
-      flex: none;
-      scroll-snap-align: none;
-    }
-
-    .dd-custom-card-wrap.dragging {
-      opacity: 0.48;
-      cursor: grabbing;
-    }
-
-    .dd-custom-card-wrap.drag-over {
-      outline-color: var(--primary-color);
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 12%, transparent);
-    }
-
-    .dd-card-toolbar {
-      position: absolute; top: 6px; right: 6px; z-index: 4;
-      display: none; gap: 4px;
-    }
-    .dd-custom-card-wrap.editing .dd-card-toolbar { display: flex; }
-    .dd-card-toolbar button {
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 30px; height: 30px; border-radius: 50%; border: none; cursor: pointer;
-      background: var(--card-background-color);
-      box-shadow: 0 1px 4px rgba(0,0,0,.2);
-      color: var(--primary-text-color);
-    }
-    .dd-card-toolbar button.del:hover { color: var(--error-color, #f44336); }
-    .dd-card-toolbar ha-icon { --mdc-icon-size: 18px; }
-
-    .dd-card-toolbar button.drag {
-      cursor: grab;
-      color: var(--primary-color);
-    }
-
-    .dd-card-toolbar button.drag:active {
-      cursor: grabbing;
-    }
-
-    .dd-add-card-inline,
-    .dd-add-card {
-      display: flex; align-items: center; justify-content: center; gap: 8px;
-      min-height: 72px; width: 100%;
-      border: 2px dashed var(--divider-color); border-radius: 12px;
-      background: transparent; cursor: pointer;
-      color: var(--secondary-text-color); font-weight: 600; font-size: .9rem;
-      transition: border-color .2s ease, color .2s ease, background-color .2s ease;
-    }
-    .dd-add-card:hover {
-      border-color: var(--primary-color); color: var(--primary-color);
-      background: rgba(var(--rgb-primary-color, 3,169,244), .06);
-    }
-
-    .dd-add-card-inline {
-      min-height: 32px;
-      width: auto;
-      padding: 0 12px;
-      border-radius: 999px;
-      border-width: 1px;
-      font-size: 12px;
-      white-space: nowrap;
-    }
-
-    .dd-add-card-inline ha-icon {
-      --mdc-icon-size: 16px;
-    }
-
-    .dd-add-card ha-icon { --mdc-icon-size: 22px; }
-
-    .dd-domain-add-card {
-      min-height: 72px;
-      border-width: 1px;
-      background: color-mix(in srgb, var(--secondary-background-color) 54%, transparent);
-      opacity: 0.82;
-    }
-
-    .dd-domain-add-card:hover,
-    .dd-domain-add-card.drag-over {
-      opacity: 1;
-      border-color: var(--primary-color);
-      color: var(--primary-color);
-      background: color-mix(in srgb, var(--primary-color) 8%, var(--card-background-color));
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-color) 18%, transparent);
-    }
-
-    .entities-grid .dd-custom-card-wrap,
-    .entities-grid .dd-domain-add-card {
+    .entities-grid .dd-custom-card-wrap {
       min-width: 0;
     }
 
@@ -4408,8 +4152,7 @@ export const layoutCardStyles = css`
       width: 100%;
     }
 
-    .mobile-entity-rail .dd-custom-card-wrap,
-    .mobile-entity-rail .dd-domain-add-card {
+    .mobile-entity-rail .dd-custom-card-wrap {
       box-sizing: border-box;
       flex: 0 0 164px;
       min-width: 0;
@@ -4420,31 +4163,20 @@ export const layoutCardStyles = css`
       flex-basis: calc(100% - 20px);
     }
 
-    .mobile-entity-rail .dd-domain-add-card {
-      min-height: 128px;
-    }
-
-    .mobile-entities-section.layout-grid .mobile-entity-rail .dd-custom-card-wrap,
-    .mobile-entities-section.layout-grid .mobile-entity-rail .dd-domain-add-card {
+    .mobile-entities-section.layout-grid .mobile-entity-rail .dd-custom-card-wrap {
       width: 100%;
       flex: none;
       scroll-snap-align: none;
     }
 
-    .mobile-entities-section.layout-grid .mobile-entity-rail .dd-domain-add-card {
-      min-height: 138px;
-    }
-
     @container (max-width: 899px) {
-      .dd-custom-grid > .dd-custom-card-wrap,
-      .dd-custom-grid > .dd-add-card {
+      .dd-custom-grid > .dd-custom-card-wrap {
         --dd-card-default-column: span 6;
       }
     }
 
     @container (max-width: 559px) {
-      .dd-custom-grid > .dd-custom-card-wrap,
-      .dd-custom-grid > .dd-add-card {
+      .dd-custom-grid > .dd-custom-card-wrap {
         --dd-card-default-column: span 12;
       }
     }
@@ -4531,8 +4263,6 @@ export const layoutCardStyles = css`
       .header-time {
         font-size: 20px;
       }
-
-
 
       .entities-grid {
         grid-template-columns: 1fr;
@@ -5008,7 +4738,6 @@ export const layoutCardStyles = css`
         color: rgba(248, 250, 252, 0.82);
       }
     }
-
 
     .notifications-overlay {
       position: fixed;
@@ -7561,10 +7290,6 @@ export const layoutCardStyles = css`
        and trackpad users (fine pointers) keep the compact desktop sizes. */
     @media (pointer: coarse) {
       /* Controls that can simply grow. */
-      .dd-card-toolbar button,
-      .dd-generated-card-toolbar button,
-      .mobile-domain-order-button,
-      .mobile-domain-drag-handle,
       .mobile-layout-toggle,
       .mobile-domain-collapse,
       .mobile-domain-master-action,

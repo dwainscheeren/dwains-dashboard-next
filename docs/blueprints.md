@@ -72,6 +72,7 @@ card:
 | `icon` | Suggested page icon, for example `mdi:trash-can-outline`. |
 | `version` | Version used for update checks. |
 | `type` | `page` or `replace-card`. |
+| `max_width` | Widest a page gets, such as `1100` (pixels) or `80rem`. Without it the page uses the whole width of the screen. |
 | `author` | Author shown in the dialog. |
 | `custom_cards` | HACS cards the blueprint needs. |
 | `input` | The fields the user fills in. |

@@ -24,7 +24,7 @@ The area header can show:
 - A thermostat when the area has one climate entity
 - A camera button when the area has an available camera
 - A button with the number of hidden unavailable entities
-- Edit button for admins
+- Edit button for administrators, see [Edit mode](edit-mode.html)
 
 On desktop and tablet the header is a card: the name and buttons on the first row, the quick control tiles and the thermostat below. When the area has a picture, the picture fills the header.
 
@@ -64,7 +64,7 @@ Most entities are grouped by domain, for example Lights, Switches, Climate, Sens
 - **Selectors**: both `select` and `input_select` entities
 - Other binary sensors stay in **Binary sensors**
 
-Tap a group title to collapse or expand its cards. This is remembered until the page is reloaded, and groups are always open in edit mode. On phones the button in front of the title still switches between swipe and grid cards.
+Tap a group title to collapse or expand its cards. This is remembered until the page is reloaded. On phones the button in front of the title still switches between swipe and grid cards.
 
 When a group with a master switch (lights, switches, fans and toggles) has more than one entity, the switch shows how many are on, for example **2 of 5 on**, in place of the item count next to the title. Cover groups have open all and close all buttons instead.
 

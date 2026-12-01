@@ -66,9 +66,12 @@ export function createDashboardSettingsDraft(baseline: ConfigRecord, edited: Con
   return sameSetting(baseline, edited) ? undefined : { baseline, edited };
 }
 
-/** Apply only edited keys to the latest stored strategy. Arrays keep their order and are replaced as a unit. */
-export function applyDashboardSettingsDraft(current: ConfigRecord, draft: DashboardSettingsDraft): ConfigRecord {
-  return mergeSettings(current, settingsEditorConfig(current), draft.baseline, draft.edited, '');
+/**
+ * Apply only edited keys to the latest stored strategy. Arrays keep their order and are replaced as a unit.
+ * With `force` a setting that changed elsewhere in the meantime is overwritten instead of being a conflict.
+ */
+export function applyDashboardSettingsDraft(current: ConfigRecord, draft: DashboardSettingsDraft, force = false): ConfigRecord {
+  return mergeSettings(current, settingsEditorConfig(current), draft.baseline, draft.edited, '', force);
 }
 
 function mergeSettings(
@@ -76,7 +79,8 @@ function mergeSettings(
   comparable: ConfigRecord,
   baseline: ConfigRecord,
   edited: ConfigRecord,
-  prefix: string
+  prefix: string,
+  force: boolean
 ): ConfigRecord {
   const result = new Map(Object.entries(current));
   const keys = new Set([...Object.keys(baseline), ...Object.keys(edited)]);
@@ -88,17 +92,24 @@ function mergeSettings(
     const latest = hasKey(comparable, key) ? comparable[key] : undefined;
     const path = prefix ? `${prefix}.${key}` : key;
     if (isRecord(next) && (isRecord(before) || before === undefined) && (isRecord(latest) || latest === undefined)) {
-      if (latest === undefined && before !== undefined) throw new DashboardSettingsConflict(path);
+      if (!force && latest === undefined && before !== undefined) throw new DashboardSettingsConflict(path);
       const raw = result.get(key);
-      result.set(key, mergeSettings(isRecord(raw) ? raw : {}, latest ?? {}, before ?? {}, next, path));
+      result.set(key, mergeSettings(isRecord(raw) ? raw : {}, latest ?? {}, before ?? {}, next, path, force));
       continue;
     }
 
-    if (!sameSetting(latest, before) && !sameSetting(latest, next)) {
+    if (!force && !sameSetting(latest, before) && !sameSetting(latest, next)) {
       throw new DashboardSettingsConflict(path);
     }
     if (next === undefined) result.delete(key);
     else result.set(key, next);
   }
   return Object.fromEntries(result);
+}
+
+/** The stored options of one config with the rooms, devices and entities of a newer one. */
+export function withLiveData<C extends object>(options: C, live: object): C {
+  const result: Record<string, unknown> = persistableConfig(options);
+  for (const key of ['areas', 'devices', 'entities', 'floors']) result[key] = (live as Record<string, unknown>)[key];
+  return result as C;
 }

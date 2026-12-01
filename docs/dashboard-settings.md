@@ -42,7 +42,7 @@ Configure:
 - Notifications visibility
 - Weather and alarm display
 
-Drag a section to its new place; the list follows while you drag and the order is kept when you drop it. The move up/down buttons do the same with a keyboard or on touch screens. The **Favorites** row has a **Manage favorites** link to the Favorites page.
+The quickest way to arrange Home is the [edit mode](edit-mode.html) on the page itself. Here you drag a section to its new place; the list follows while you drag and the order is kept when you drop it. The move up/down buttons do the same with a keyboard or on touch screens. The **Favorites** row has a **Manage favorites** link to the Favorites page.
 
 ## Favorites
 

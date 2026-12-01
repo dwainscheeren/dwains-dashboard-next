@@ -25,6 +25,8 @@ export class DwainsEntityList extends LitElement {
   @property({ type: Boolean }) public single = false;
   /** Also list the diagnostic and configuration entities of devices. */
   @property({ type: Boolean }) public diagnostics = false;
+  /** Only the picker, for a dialog that is there to pick. The chosen entities are ticked in it. */
+  @property({ type: Boolean, attribute: 'picker-only' }) public pickerOnly = false;
   @property({ attribute: false }) public addLabel = '';
   @property({ attribute: false }) public emptyText = '';
 
@@ -112,6 +114,7 @@ export class DwainsEntityList extends LitElement {
   }
 
   protected override render() {
+    if (this.pickerOnly) return this._renderPicker();
     return html`
       ${this.value.length
         ? html`<div class="list" role="list">${this.value.map(id => this._renderItem(id))}</div>`

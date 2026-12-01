@@ -13,6 +13,7 @@ import { parseYaml } from './yaml-mini';
  *     icon: mdi:...              # default page icon
  *     version: "1.0"
  *     type: page
+ *     max_width: 1100            # optional, without it a page uses the whole width
  *     custom_cards: [ ... ]      # benodigde HACS-kaarten
  *     input:
  *       <key>:
@@ -84,6 +85,8 @@ export interface BlueprintMeta {
   icon?: string;
   translations?: BlueprintTranslations;
   custom_cards?: string[];
+  /** Widest the page gets, as a CSS length. Without it the page uses the whole width. */
+  maxWidth?: string;
   input?: Record<string, BlueprintInput>;
 }
 
@@ -129,10 +132,19 @@ export function parseBlueprintYaml(text: string): ParsedBlueprint {
     icon: optionalString(bp.icon),
     translations: collectTranslations(bp, ['name', 'description']),
     custom_cards: Array.isArray(bp.custom_cards) ? bp.custom_cards.map(String) : [],
+    maxWidth: pageMaxWidth(bp.max_width),
     input: normalizeInputs(bp.input),
   };
 
   return { meta, card: doc.card, raw: text };
+}
+
+/** `max_width` of a page blueprint: a number of pixels or a CSS length. Anything else is ignored. */
+export function pageMaxWidth(value: unknown): string | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? `${value}px` : undefined;
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (/^[1-9]\d{0,4}$/.test(text)) return `${text}px`;
+  return /^(?:[1-9]\d{0,4}|0?\.\d{1,3}|[1-9]\d{0,4}\.\d{1,3})(?:px|rem|em|ch|vw|%)$/.test(text) ? text : undefined;
 }
 
 /**

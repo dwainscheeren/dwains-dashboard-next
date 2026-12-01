@@ -9,7 +9,7 @@ import { live } from 'lit/directives/live.js';
 import memoizeOne from 'memoize-one';
 
 import type { HassEntity, HomeAssistant } from '../types/home-assistant';
-import type { DwainsDashboardConfig, AreaConfig, EntityConfig, AreaData, AreaCustomCard, EntitiesDisplay, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, MasterActionConfirmationDomain } from '../types/strategy';
+import type { DwainsDashboardConfig, AreaConfig, EntityConfig, AreaData, EntitiesDisplay, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, MasterActionConfirmationDomain } from '../types/strategy';
 import { getAreaData, clearAreaDataCache } from '../utils/area';
 import { AreaEntityResolver } from '../utils/area-entity-resolver';
 import { ManagedSubscription } from '../utils/managed-subscription';
@@ -20,6 +20,7 @@ import {
   DashboardSettingsConflict,
   persistableConfig,
   settingsEditorConfig,
+  withLiveData,
   type DashboardSettingsDraft,
 } from '../utils/dashboard-config';
 import { formatClock, msUntilNextMinute } from '../utils/clock';
@@ -88,7 +89,7 @@ import { areaPageEntities } from '../utils/area-energy-sensors';
 import { mergeReorderedSubset } from '../utils/list-order';
 import { DASHBOARD_NAVIGATION_REQUEST_EVENT, navigateHomeAssistant, openHomeAssistantProfile } from '../utils/navigation';
 import { syncHassDarkThemeAttribute } from '../utils/theme';
-import { HOME_SECTION_META, normalizeHiddenHomeInformationCards, normalizeHomeSectionsOrder, resolveHiddenHomeSections } from '../utils/home-sections';
+import { HOME_INFORMATION_CARD_META, HOME_SECTION_META, normalizeHiddenHomeInformationCards, normalizeHomeSectionsOrder, resolveHiddenHomeSections } from '../utils/home-sections';
 import { buildHousePowerUsage, type HousePowerUsageSummary } from '../utils/power-usage';
 import { getEnergyPowerConfig, subscribeEnergyPowerConfig, type EnergyPowerConfig } from '../utils/energy-prefs';
 import { powerSensorCountLabel, roomActionNeedsConfirmation } from '../utils/home-information';
@@ -97,6 +98,9 @@ import { formatEntityStateWithUnit, formatValueWithUnit } from '../utils/unit-fo
 import { showDomainEntitiesDialog } from './utils/show-domain-entities-dialog';
 import { showHousePowerDialog } from './utils/show-house-power-dialog';
 import { loadLater } from './utils/load-later';
+import type { EditorHost, LayoutEditor } from './layout-editor';
+import { rememberSettingsPage } from '../utils/settings-page-memory';
+import { arrangeTodos, isWideTile, normalizeHomeInformationOrder } from '../utils/home-edit';
 import { showCalendarDialog, showSetupDialog, showWeatherDialog } from './utils/show-dialogs';
 import './dwains-today-card';
 import { showCardEditorDialog } from './utils/show-card-editor-dialog';
@@ -141,8 +145,17 @@ type PictureContrastCacheValue = PictureTextTone | 'pending';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'dd-next-area-sidebar-width';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'dd-next-area-sidebar-collapsed';
 const AREA_FAVORITES_COLLAPSED_STORAGE_KEY = 'dd-next-area-favorites-collapsed';
-const AREA_EDIT_MODE_STORAGE_KEY = 'dd-next-area-edit-mode';
-const AREA_EDIT_MODE_RESTORE_MS = 30000;
+/** Hold an empty place on Home this long to start editing. */
+const EDIT_HOLD_MS = 650;
+const EDIT_HOLD_SLOP_PX = 10;
+const SETTINGS_AFTER_SAVE_MS = 1200;
+/** Saving the edit mode is tried again after these pauses. */
+const EDIT_SAVE_RETRIES_MS = [1500, 5000];
+
+/** Errors of the websocket are objects with a message. */
+function errorText(error: unknown): string {
+  return String((error as { message?: unknown } | undefined)?.message || error);
+}
 const OPTIMISTIC_ENTITY_STATE_TTL = 5000;
 // Update the clock just after the minute changes.
 const CLOCK_TICK_MARGIN_MS = 50;
@@ -156,7 +169,6 @@ const AREA_HEADER_REVEAL_SCROLL = 88;
 const MOBILE_INITIAL_HOME_AREAS = 12;
 const MOBILE_INITIAL_ENTITY_GROUPS = 4;
 const MOBILE_INITIAL_ENTITY_CARDS = 12;
-const UNGROUPED_AREA_EDIT_GROUP = '__ungrouped__';
 // How long a scene or script chip shows its success state after a tap.
 const HOME_SCENE_SUCCESS_MS = 1500;
 const ICON_ARROW_LEFT = 'M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z';
@@ -311,12 +323,15 @@ export class DwainsLayoutCard extends LitElement {
   @state() private _repairsIssueCount = 0;
   @state() private _discoveredDeviceCount = 0;
   @state() private _suggestedFavoriteEntities: string[] = [];
-  @state() private _customCardDrag: { areaId: string; cardId: string } | null = null;
-  @state() private _customCardDragOver: { areaId: string; placement: string; index: number } | null = null;
-  @state() private _generatedCardDrag: { areaId: string; entityId: string; groupKey: string } | null = null;
-  @state() private _generatedCardDragOver: { areaId: string; entityId: string; groupKey: string } | null = null;
-  @state() private _generatedGroupDrag: { areaId: string; groupKey: string } | null = null;
-  @state() private _generatedGroupDragOver: { areaId: string; groupKey: string } | null = null;
+  /** Renders the edit mode; loaded and made when editing starts. */
+  private _editor?: LayoutEditor;
+  private _editorLoading = false;
+  /** What was there when editing started: to store only what changed, and to go back with Cancel. */
+  private _editStart?: DwainsDashboardConfig;
+  /** The dashboard that is edited. When it is left, the address is already the one of the next page. */
+  private _editUrlPath: string | undefined;
+  private _editorModule?: typeof import('./layout-editor');
+  private _editHoldTimer?: number;
   @state() private _optimisticEntityStates: Record<string, OptimisticEntityState> = {};
   private readonly _deviceCommands = new DeviceCommands(() => this.requestUpdate());
   private _pendingAreaLightActions = new Set<string>();
@@ -382,7 +397,8 @@ export class DwainsLayoutCard extends LitElement {
     if (!config) {
       throw new Error('Invalid configuration');
     }
-    this.config = config;
+    // While editing, the changes that are not stored yet stay.
+    this.config = this._editMode && this.config ? withLiveData(this.config, config) : config;
 
     // Set initial view — herstel evt. de area uit de URL (?dd_area=...)
     if (!this._selectedView) {
@@ -394,7 +410,6 @@ export class DwainsLayoutCard extends LitElement {
         this._selectedView = 'home';
       }
     }
-    this._restoreAreaEditMode();
   }
 
   private _getUrlArea(): string | null {
@@ -526,53 +541,6 @@ export class DwainsLayoutCard extends LitElement {
     `;
   }
 
-  private _areaEditModeStorageKey(): string {
-    return `${AREA_EDIT_MODE_STORAGE_KEY}:${this._getDashboardUrlPath() || 'default'}`;
-  }
-
-  private _rememberAreaEditMode(areaId: string | null): void {
-    try {
-      const key = this._areaEditModeStorageKey();
-      if (!areaId) {
-        window.sessionStorage.removeItem(key);
-        return;
-      }
-      window.sessionStorage.setItem(key, JSON.stringify({
-        areaId,
-        updatedAt: Date.now(),
-      }));
-    } catch {
-      /* ignore storage failures */
-    }
-  }
-
-  private _restoreAreaEditMode(): void {
-    if (!this._canManageDashboard()) {
-      this._editMode = false;
-      this._rememberAreaEditMode(null);
-      return;
-    }
-
-    try {
-      const raw = window.sessionStorage.getItem(this._areaEditModeStorageKey());
-      if (!raw) return;
-      const stored = JSON.parse(raw) as { areaId?: string; updatedAt?: number };
-      const isFresh = typeof stored.updatedAt === 'number' &&
-        Date.now() - stored.updatedAt <= AREA_EDIT_MODE_RESTORE_MS;
-
-      if (!stored.areaId || !isFresh) {
-        this._rememberAreaEditMode(null);
-        return;
-      }
-
-      if (this._selectedView === 'area' && this._selectedArea === stored.areaId) {
-        this._editMode = true;
-      }
-    } catch {
-      this._rememberAreaEditMode(null);
-    }
-  }
-
   private _showNotificationsUi(): boolean {
     return this.config?.settings?.show_notifications !== false;
   }
@@ -696,6 +664,8 @@ export class DwainsLayoutCard extends LitElement {
     this._checkMobile();
     this._setupEventListeners();
     window.addEventListener('dwains-dashboard-next-toggle-area-nav', this._handleAreaNavToggle);
+    document.addEventListener('visibilitychange', this._handleVisibilityChange);
+    window.addEventListener('beforeunload', this._handleBeforeUnload);
     window.addEventListener('dwains-dashboard-next-open-settings', this._handleOpenSettingsEvent);
     window.addEventListener('dwains-dashboard-next-open-home', this._handleOpenHomeEvent);
     window.addEventListener('dwains-dashboard-next-open-setup', this._handleOpenSetupEvent);
@@ -725,10 +695,7 @@ export class DwainsLayoutCard extends LitElement {
     if (changedProps.has('config') && this.hass) {
       this._clearEntityCardsCache();
       ensureBottomNav(this.hass, this.config?.settings);
-      if (!this._canManageDashboard() && this._editMode) {
-        this._editMode = false;
-        this._rememberAreaEditMode(null);
-      }
+      if (!this._canManageDashboard() && this._editMode) void this._endEdit(true);
     }
 
     // Handle hass updates for live entity state changes
@@ -741,10 +708,7 @@ export class DwainsLayoutCard extends LitElement {
       ensureBottomNav(this.hass, this.config?.settings);
       this._syncBottomNavAreaContext();
       this._reconcileOptimisticEntityStates();
-      if (!this._canManageDashboard() && this._editMode) {
-        this._editMode = false;
-        this._rememberAreaEditMode(null);
-      }
+      if (!this._canManageDashboard() && this._editMode) void this._endEdit(true);
     }
   }
 
@@ -755,10 +719,7 @@ export class DwainsLayoutCard extends LitElement {
   /** The child lock, or the tile that waits for a second tap, changed. */
   private _handleDevicePrefsChanged = (): void => {
     // Locked: leave what can not be used any more.
-    if (this._childLocked() && this._editMode) {
-      this._editMode = false;
-      this._rememberAreaEditMode(null);
-    }
+    if (this._childLocked() && this._editMode) void this._endEdit(true);
     this.requestUpdate();
   };
 
@@ -821,6 +782,10 @@ export class DwainsLayoutCard extends LitElement {
     this._homeSceneFeedbackTimers.clear();
     this._homeSceneFeedback = {};
     closeConfirmDialog(this);
+    this._cancelEditHold();
+    document.removeEventListener('visibilitychange', this._handleVisibilityChange);
+    window.removeEventListener('beforeunload', this._handleBeforeUnload);
+    void this._endEdit(true);
   }
 
   private _setupEventListeners() {
@@ -1655,7 +1620,7 @@ export class DwainsLayoutCard extends LitElement {
 
     // Desktop shows the Now playing bar inline below the page header, mobile
     // floats it just above the bottom navigation.
-    const floatingNowPlaying = this._isMobile && this._getNowPlayingPlayers().length > 0;
+    const floatingNowPlaying = this._isMobile && !this._editMode && this._getNowPlayingPlayers().length > 0;
     const layoutClasses = {
       'layout-container': true,
       'sidebar-resizing': this._isResizingSidebar,
@@ -2075,11 +2040,13 @@ export class DwainsLayoutCard extends LitElement {
             <h3>${floorTitle}</h3>
           </div>
           <div class="floor-areas">
-            ${repeat(
-              areas,
-              area => area.area_id,
-              area => this._renderAreaButton(area, areas.length)
-            )}
+            ${this._editMode && this._editor && this._selectedView === 'home' && !this._isMobile
+              ? this._editor.sidebarList(floorName, areas, area => this._renderAreaButton(area, areas.length))
+              : repeat(
+                  areas,
+                  area => area.area_id,
+                  area => this._renderAreaButton(area, areas.length)
+                )}
           </div>
         </div>
       `;
@@ -2495,10 +2462,11 @@ export class DwainsLayoutCard extends LitElement {
   }
 
   private _renderHomeView() {
+    if (this._editMode && this._editor) return this._editor.renderHome();
     const sections = this._getVisibleHomeSections();
 
     return html`
-      <div class="home-view">
+      <div class="home-view" @pointerdown=${this._handleHomePointerDown}>
         ${this._renderHomeWelcome()}
         ${sections.map(section => this._renderHomeSection(section))}
       </div>
@@ -2720,7 +2688,13 @@ export class DwainsLayoutCard extends LitElement {
     `;
   }
 
-  private _getHomeTodoEntities(): string[] {
+  /** The to-do lists on Home in the chosen order; with `all` also the ones that are left out. */
+  private _getHomeTodoEntities(all = false): string[] {
+    const entities = this._visibleTodoEntities();
+    return all ? entities : arrangeTodos(entities, this.config?.settings);
+  }
+
+  private _visibleTodoEntities(): string[] {
     if (!this.hass) return [];
     const entities = this._homeTodoEntities(this.hass.states, getEntityRegistry(this.hass) as unknown as HomeAssistant['entities'], this.hass.language);
     return this.config?.viewer
@@ -2853,6 +2827,18 @@ export class DwainsLayoutCard extends LitElement {
             </div>
             <div class="welcome-actions">
               ${this._renderChildLock()}
+              ${this._canEditLayout() ? html`
+                <button
+                  class="welcome-action"
+                  type="button"
+                  data-edit-button
+                  title=${this._t('edit.home')}
+                  aria-label=${this._t('edit.home')}
+                  @click=${this._startEdit}
+                >
+                  <ha-icon icon="mdi:pencil-outline"></ha-icon>
+                </button>
+              ` : nothing}
               ${this._canManageDashboard() ? html`
                 <button
                   class="welcome-action"
@@ -2972,7 +2958,7 @@ export class DwainsLayoutCard extends LitElement {
       .filter(id => !isHiddenForViewer(hass, this.config, id));
     // The section appears once a calendar was chosen.
     if (!calendars.length) return nothing;
-    const lists = this.config?.settings?.today_todos === false ? [] : this._getHomeTodoEntities();
+    const lists = this.config?.settings?.today_todos === false ? [] : this._getHomeTodoEntities(true);
     const title = this._t('home_section.today.label');
     return html`
       <section class="home-today-section">
@@ -3023,12 +3009,7 @@ export class DwainsLayoutCard extends LitElement {
         )
       : [];
     const gridMode = this._mobileHomeDevicesLayout === 'grid';
-    const cards = [
-      this._homeInformationCardVisible('people') ? this._renderHousePersonsStatusCard() : nothing,
-      this._homeInformationCardVisible('climate') ? this._renderHouseClimateStatusCard('indoor') : nothing,
-      this._homeInformationCardVisible('outdoor_climate') ? this._renderHouseClimateStatusCard('outdoor') : nothing,
-      this._homeInformationCardVisible('power') ? this._renderHousePowerStatusCard() : nothing,
-      ...visibleDomains.map(domain => html`
+    const domainCards = () => visibleDomains.map(domain => html`
         <div
           class="home-status-card ${domain.domain} ${domain.value ? 'has-value' : ''} ${domain.urgent ? 'urgent' : ''}"
           style=${this._statusChipStyle(domain)}
@@ -3049,8 +3030,11 @@ export class DwainsLayoutCard extends LitElement {
           ${domain.value ? html`<div class="status-card-value">${domain.value}</div>` : nothing}
           <div class="status-card-title">${this._statusCardTitle(domain)}</div>
         </div>
-      `),
-    ].filter(card => card !== nothing);
+      `);
+    const cards = normalizeHomeInformationOrder(this.config?.settings?.home_information_cards_order)
+      .filter(key => this._homeInformationCardVisible(key))
+      .flatMap(key => (key === 'device_groups' ? domainCards() : [this._renderInformationCard(key)]))
+      .filter(card => card !== nothing);
 
     if (!cards.length) return nothing;
 
@@ -3074,6 +3058,17 @@ export class DwainsLayoutCard extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  /** One of the fixed house information cards; the device groups are a card each. */
+  private _renderInformationCard(key: HomeInformationCardKey) {
+    switch (key) {
+      case 'people': return this._renderHousePersonsStatusCard();
+      case 'climate': return this._renderHouseClimateStatusCard('indoor');
+      case 'outdoor_climate': return this._renderHouseClimateStatusCard('outdoor');
+      case 'power': return this._renderHousePowerStatusCard();
+      default: return nothing;
+    }
   }
 
   private _renderHomeCameras() {
@@ -3109,7 +3104,7 @@ export class DwainsLayoutCard extends LitElement {
   private _renderHomeCameraCard(camera: HomeAreaCamera) {
     return html`
       <button
-        class="home-camera-card"
+        class="home-camera-card ${isWideTile(this.config?.settings, 'cameras', camera.entityId) ? 'wide' : ''}"
         type="button"
         title=${camera.name}
         @click=${() => this._showMoreInfo(camera.entityId)}
@@ -3136,7 +3131,8 @@ export class DwainsLayoutCard extends LitElement {
     `;
   }
 
-  private _getHomeAreaCameras(): HomeAreaCamera[] {
+  /** The cameras on Home, or the ones that were hidden there. */
+  private _getHomeAreaCameras(hiddenOnes = false): HomeAreaCamera[] {
     const cameras: HomeAreaCamera[] = [];
     const hiddenCameras = new Set(this.config?.settings?.home_cameras_hidden || []);
     const configuredOrder = this.config?.settings?.home_camera_order || [];
@@ -3145,7 +3141,7 @@ export class DwainsLayoutCard extends LitElement {
     this._getVisibleSortedAreas().forEach(area => {
       const cameraEntities = this._getFilteredAreaEntities(area.area_id)
         .filter(entity => entity.entity_id.startsWith('camera.'))
-        .filter(entity => !hiddenCameras.has(entity.entity_id))
+        .filter(entity => hiddenCameras.has(entity.entity_id) === hiddenOnes)
         .filter(entity => {
           const state = this.hass?.states?.[entity.entity_id]?.state;
           return Boolean(state && state !== 'unavailable' && state !== 'unknown');
@@ -3755,7 +3751,7 @@ export class DwainsLayoutCard extends LitElement {
 
     return html`
       <button
-        class="mobile-area-card ${hasPicture ? 'has-picture' : ''} ${pictureContrastClass}"
+        class="mobile-area-card ${hasPicture ? 'has-picture' : ''} ${pictureContrastClass} ${isWideTile(this.config?.settings, 'areas', area.area_id) ? 'wide' : ''}"
         type="button"
         aria-label=${[area.name, ...urgentStatuses, meta].join(', ')}
         @click=${() => this._selectArea(area.area_id)}
@@ -4058,6 +4054,7 @@ export class DwainsLayoutCard extends LitElement {
       supportsToggle ? 'can-toggle' : 'info-only',
       tapToggles ? 'tap-toggles' : '',
       tileLightsUp(domain) ? 'lights-up' : '',
+      isWideTile(this.config?.settings, 'favorites', entityId) ? 'wide' : '',
       ...this._guardClasses(entityId),
     ].filter(Boolean).join(' ');
     const graph = this._renderSensorGraph(state);
@@ -4315,9 +4312,6 @@ export class DwainsLayoutCard extends LitElement {
     // The cards of the room page can leave out power and energy sensors; the
     // header, badges and power numbers keep using every visible entity.
     const pageEntities = areaPageEntities(visibleAreaEntities, this.hass, this.config, area.area_id);
-    const areaEntities = this._editMode
-      ? areaPageEntities(this._getEditableAreaEntities(this._selectedArea), this.hass, this.config, area.area_id)
-      : pageEntities;
     const hiddenEnergySensorCount = visibleAreaEntities.length - pageEntities.length;
     const areaData = this._getCachedAreaData(area);
     const hasPicture = area.picture ? true : false;
@@ -4346,14 +4340,15 @@ export class DwainsLayoutCard extends LitElement {
     const actions = html`
       ${this._renderAreaMobileCameraAction(visibleAreaEntities)}
       ${this._renderUnavailableEntitiesIcon(area.area_id)}
-      ${this._canManageDashboard() ? html`
+      ${this._canEditLayout() ? html`
         <button
           class="dd-page-header-button ${this._editMode ? 'is-active' : ''}"
           type="button"
+          data-edit-button
           aria-pressed=${this._editMode ? 'true' : 'false'}
-          title=${this._editMode ? this._t('layout.done_editing') : this._t('layout.edit_custom_cards')}
-          aria-label=${this._editMode ? this._t('layout.done_editing') : this._t('layout.edit_custom_cards')}
-          @click=${this._toggleEditMode}
+          title=${this._editMode ? this._t('layout.done_editing') : this._t('edit.room')}
+          aria-label=${this._editMode ? this._t('layout.done_editing') : this._t('edit.room')}
+          @click=${this._editMode ? () => void this._endEdit(true) : this._startEdit}
         >
           <ha-icon icon=${this._editMode ? 'mdi:check' : 'mdi:pencil'}></ha-icon>
         </button>
@@ -4392,7 +4387,7 @@ export class DwainsLayoutCard extends LitElement {
             <div class="dd-page-header-actions">${actions}</div>
           </div>
           ${hasStrip ? html`
-            <div class="dd-page-header-strip">
+            <div class="dd-page-header-strip" ?inert=${this._editMode}>
               ${tiles}
               ${thermostatEntityId ? html`
                 <dwains-dashboard-next-area-thermostat
@@ -4405,15 +4400,17 @@ export class DwainsLayoutCard extends LitElement {
           ` : nothing}
         </header>
 
+        ${this._editMode && this._editor ? this._editor.renderRoom(area) : html`
         ${!this._isMobile ? this._renderNowPlayingBar(false) : nothing}
         ${this._renderAreaFavorites(area)}
-        ${this._renderCustomCardSlot(area.area_id, 'top', this._t('layout.custom_cards_top'))}
-        ${this._renderMobileEntitiesSection(area, areaEntities)}
-        ${this._renderCustomCardSlot(area.area_id, 'bottom', this._t('layout.custom_cards_bottom'))}
-        ${!this._editMode && !areaEntities.length && !this._getAreaCustomCards(area.area_id).length &&
+        ${this._renderCustomCardSlot(area.area_id, 'top')}
+        ${this._renderMobileEntitiesSection(area, pageEntities)}
+        ${this._renderCustomCardSlot(area.area_id, 'bottom')}
+        ${!pageEntities.length && !this._getAreaCustomCards(area.area_id).length &&
           !this._getAreaFavoriteEntities(area.area_id).length
           ? this._renderAreaEmptyState(area, hiddenEnergySensorCount)
           : nothing}
+        `}
       </div>
     `;
   }
@@ -4428,7 +4425,6 @@ export class DwainsLayoutCard extends LitElement {
 
   /** Foldable group with the favorites of this room, above the generated groups. */
   private _renderAreaFavorites(area: AreaConfig) {
-    if (this._editMode) return nothing;
     const favorites = this._getAreaFavoriteEntities(area.area_id);
     if (!favorites.length) return nothing;
 
@@ -4571,125 +4567,271 @@ export class DwainsLayoutCard extends LitElement {
     `;
   }
 
-  private _toggleEditMode = () => {
-    if (!this._canManageDashboard()) {
-      this._editMode = false;
-      this._rememberAreaEditMode(null);
-      return;
+  // ---- Edit mode -----------------------------------------------------------------
+
+  /** Home Assistant only lets administrators store a dashboard, and not one in YAML. */
+  private _canEditLayout(): boolean {
+    if (!this.hass?.user?.is_admin || !this._canManageDashboard()) return false;
+    const panel = (this.hass as any).panels?.[this._getDashboardUrlPath() || 'lovelace'];
+    return panel?.config?.mode !== 'yaml';
+  }
+
+  private _startEdit = async (): Promise<void> => {
+    if (this._editMode || this._editorLoading || this._selectedView === 'settings' || !this._canEditLayout()) return;
+    this._editorLoading = true;
+    try {
+      const urlPath = this._getDashboardUrlPath();
+      const loaded = await loadLater(this, async () => (this._editorModule = await import('./layout-editor')));
+      if (!loaded) return;
+      const stored = await this.hass.callWS<any>({ type: 'lovelace/config', ...(urlPath ? { url_path: urlPath } : {}) })
+        .catch(() => undefined);
+      if (!this.isConnected || !this._canEditLayout() || urlPath !== this._getDashboardUrlPath()) return;
+      if (!canStoreSetup(stored)) {
+        this._showToast(this._t('edit.not_possible'));
+        return;
+      }
+      this._closeMobileNav();
+      this._editUrlPath = urlPath;
+      this._openEditor(this.config);
+      await this.updateComplete;
+      this.renderRoot.querySelector<HTMLElement>('.edit-bar-button.done')?.focus({ preventScroll: true });
+    } finally {
+      this._editorLoading = false;
     }
-    this._editMode = !this._editMode;
-    this._rememberAreaEditMode(
-      this._editMode && this._selectedView === 'area' ? this._selectedArea : null
-    );
   };
 
-  // Area custom cards, grouped by placement around the standard area sections.
-  private _renderCustomCardSlot(areaId: string, placement: string, label: string, afterDomain = false) {
-    const canEdit = this._canManageDashboard();
-    if (!canEdit && this._editMode) this._editMode = false;
+  /** `start` is how everything was: what differs from it is stored in the end. */
+  private _openEditor(start: DwainsDashboardConfig): void {
+    if (!this._editorModule || this._editMode) return;
+    this._editStart = start;
+    this._editor = new this._editorModule.LayoutEditor(this._editorHost());
+    this._editMode = true;
+    const editor = this._editor;
+    void this.updateComplete.then(() => {
+      if (this._editor === editor) editor.attach();
+    });
+  }
 
-    const cards = this._getAreaCustomCards(areaId).filter(entry => entry.placement === placement);
-    if (cards.length === 0 && !this._editMode) return nothing;
+  private async _openSettingsAfterEdit(page: string): Promise<void> {
+    const stored = this._endEdit(true);
+    // Home Assistant builds the dashboard again after saving, so the settings open after that.
+    const wait = stored ? SETTINGS_AFTER_SAVE_MS : 0;
+    await stored;
+    window.setTimeout(() => {
+      rememberSettingsPage(page);
+      window.dispatchEvent(new CustomEvent('dwains-dashboard-next-open-settings', { cancelable: true }));
+    }, wait);
+  }
 
-    const dragOver = this._customCardDragOver?.areaId === areaId &&
-      this._customCardDragOver.placement === placement &&
-      this._customCardDragOver.index === cards.length;
+  /**
+   * Leaves the edit mode, and stores what was changed or goes back to how it
+   * was. Returns the saving, when there is something to save.
+   */
+  private _endEdit(save: boolean): Promise<void> | undefined {
+    if (!this._editMode) return undefined;
+    const start = this._editStart;
+    this._editor?.detach();
+    this._editor = undefined;
+    this._editStart = undefined;
+    this._editMode = false;
+    if (!start) return undefined;
+    if (!save) {
+      this.config = withLiveData(start, this.config);
+      return undefined;
+    }
+    return this._storeChanges(start, this.config, this._editUrlPath);
+  }
 
-    const classes = {
-      'dd-custom-section': true,
-      'after-domain': afterDomain,
-      editing: this._editMode && canEdit,
-      'drag-over': Boolean(dragOver),
+  /** Stores what differs between two configs, on top of what is stored now. */
+  private _storeChanges(from: DwainsDashboardConfig, to: DwainsDashboardConfig, urlPath: string | undefined): Promise<void> | undefined {
+    const draft = createDashboardSettingsDraft(settingsEditorConfig(from), settingsEditorConfig(to));
+    return draft ? this._saveEdit(draft, urlPath, from) : undefined;
+  }
+
+  private async _saveEdit(draft: DashboardSettingsDraft, urlPath: string | undefined, start: DwainsDashboardConfig, tries = 0): Promise<void> {
+    // After leaving the dashboard this card is gone, but Home Assistant is still there.
+    const root = document.querySelector('home-assistant') as (HTMLElement & { hass?: HomeAssistant }) | null;
+    try {
+      const saved = await updateStoredDashboardStrategy(root?.hass ?? this.hass, urlPath, strategy =>
+        applyDashboardSettingsDraft(strategy ?? {}, draft, true));
+      if (saved?.strategy && this.isConnected && !this._editMode) this._applyStoredSettings(saved.strategy);
+    } catch (err) {
+      console.error('Failed to save the layout:', err);
+      // The connection can be gone for a moment.
+      if (tries < EDIT_SAVE_RETRIES_MS.length) {
+        await new Promise(resolve => setTimeout(resolve, EDIT_SAVE_RETRIES_MS[tries]));
+        return this._saveEdit(draft, urlPath, start, tries + 1);
+      }
+      fireEvent(root ?? this, 'hass-notification', { message: this._t('error.settings_save', { error: errorText(err) }), duration: 10_000 });
+      // Back in the edit mode with everything that was changed, to try again or to cancel.
+      if (this.isConnected && !this._editMode && this._selectedView !== 'settings' && this._canEditLayout() &&
+        urlPath === this._getDashboardUrlPath()) this._openEditor(start);
+    }
+  }
+
+  private _handleVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden' && this._editor?.changes) void this._endEdit(true);
+  };
+
+  /** Closing the tab does not leave time to save. */
+  private _handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+    if (!this._editor?.changes) return;
+    event.preventDefault();
+    event.returnValue = '';
+  };
+
+  /** Hold an empty place, or the name of a section, to start editing, like the icons of a phone. */
+  private _handleHomePointerDown = (event: PointerEvent): void => {
+    this._cancelEditHold();
+    if (!event.isPrimary || event.button !== 0 || this._editMode || !this._canEditLayout()) return;
+    for (const target of event.composedPath()) {
+      if (target === event.currentTarget) break;
+      if (!(target instanceof Element)) continue;
+      if (target.matches('button, a, input, select, textarea, article, [role="button"], [tabindex], [data-dd-wall-tablet-hold], dwains-dashboard-next-card-host, dwains-dashboard-next-today-card, dwains-dashboard-next-now-playing')) return;
+    }
+    const start = { x: event.clientX, y: event.clientY };
+    const move = (moved: PointerEvent) => {
+      if (Math.hypot(moved.clientX - start.x, moved.clientY - start.y) > EDIT_HOLD_SLOP_PX) this._cancelEditHold();
     };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', this._cancelEditHold);
+    window.addEventListener('pointercancel', this._cancelEditHold);
+    this._editHoldStop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', this._cancelEditHold);
+      window.removeEventListener('pointercancel', this._cancelEditHold);
+    };
+    this._editHoldTimer = window.setTimeout(() => {
+      this._cancelEditHold();
+      navigator.vibrate?.(18);
+      void this._startEdit();
+    }, EDIT_HOLD_MS);
+  };
+
+  private _editHoldStop?: () => void;
+
+  private _cancelEditHold = (): void => {
+    if (this._editHoldTimer !== undefined) window.clearTimeout(this._editHoldTimer);
+    this._editHoldTimer = undefined;
+    this._editHoldStop?.();
+    this._editHoldStop = undefined;
+  };
+
+  private _editorHost(): EditorHost {
+    const card = this;
+    const area = (areaId: string) => this.config?.areas?.find(entry => entry.area_id === areaId);
+    return {
+      element: this,
+      root: this.renderRoot as ShadowRoot,
+      get hass() { return card.hass; },
+      get config() { return card.config; },
+      get isMobile() { return card._isMobile; },
+      get updateComplete() { return card.updateComplete; },
+      t: (key, vars) => this._t(key, vars),
+      requestUpdate: () => this.requestUpdate(),
+      setConfig: config => { this.config = config; },
+      scroller: () => (this._isMobile ? null : this.renderRoot.querySelector<HTMLElement>('.content-area')),
+      finish: save => {
+        void this._endEdit(save);
+        void this.updateComplete.then(() =>
+          this.renderRoot?.querySelector<HTMLElement>('[data-edit-button]')?.focus({ preventScroll: true }));
+      },
+      store: (from, to) => void this._storeChanges(from, to, this._editUrlPath),
+      confirm: (title, message, confirmLabel) => this._showConfirmation(title, message, { confirmLabel, destructive: true }),
+      openSettings: page => void this._openSettingsAfterEdit(page),
+      addCard: (name, onAdd) => this._addLovelaceCard(name, onAdd),
+      editCard: (entry, name, onSave) => this._editLovelaceCard(entry, name, onSave),
+      entityName: entityId => this.hass.states[entityId]?.attributes?.friendly_name || getEntityRegistry(this.hass)[entityId]?.name || entityId,
+
+      sectionShown: section => section !== 'areas' || this._isMobile || this._isDesktopAreaSidebarCollapsed(),
+      areas: () => this._getVisibleSortedAreas(),
+      allAreaIds: () => this._visibleSortedAreas(
+        this.config.areas || [], this._setupAreasDisplay(this.config.areas_display), ddLocale(this.hass)
+      ).map(entry => entry.area_id),
+      favorites: () => this._getManualFavoriteEntities(),
+      suggestedFavorites: () => {
+        const manual = new Set(this.config.favorites || []);
+        return this._getEffectiveFavoriteEntities().filter(entityId => !manual.has(entityId));
+      },
+      scenes: () => this._getHomeSceneItems(),
+      cameras: () => this._getHomeAreaCameras().map(camera => ({ id: camera.entityId, name: camera.name })),
+      hiddenCameras: () => this._getHomeAreaCameras(true).map(camera => ({ id: camera.entityId, name: camera.name })),
+      todos: () => this._getHomeTodoEntities(true),
+      favoriteCard: entityId => this._renderFavoriteCard(entityId),
+      areaCard: entry => this._renderMobileHomeAreaCard(entry),
+      sceneChip: item => this._renderHomeSceneChip(item),
+      cameraCard: entityId => {
+        const camera = this._getHomeAreaCameras().find(entry => entry.entityId === entityId);
+        return camera ? this._renderHomeCameraCard(camera) : nothing;
+      },
+      informationCard: key => this._renderEditInformationCard(key),
+      customCard: entry => html`<dwains-dashboard-next-card-host eager .hass=${this.hass} .config=${entry}></dwains-dashboard-next-card-host>`,
+      todoCard: entityId => html`<dwains-dashboard-next-card-host
+        eager .hass=${this.hass} .config=${{ type: 'todo-list', entity: entityId, title: this.hass.states[entityId]?.attributes?.friendly_name || entityId }}
+      ></dwains-dashboard-next-card-host>`,
+
+      groups: entry => this._sortAreaEntityGroups(entry.area_id, this._mobileEntityGroups(entry.area_id, this._editAreaEntities(entry.area_id))),
+      ungrouped: entry => (this.config.areas_options?.[entry.area_id]?.entity_layout === 'ungrouped'
+        ? this._editAreaEntities(entry.area_id)
+        : undefined),
+      groupOf: entityId => this._mobileEntityTypeKey(entityId) || 'other',
+      entityCard: (entry, entity) => this._renderMobileEntityCard(entry, entity),
+      entityHidden: (areaId, entityId) => this._isAreaEntityHidden(areaId, entityId),
+      toggleEntityPatch: (areaId, entityId) => this._toggleEntityPatch(areaId, entityId),
+      entityOrderPatch: (areaId, group, order) => this._entityOrderPatch(areaId, group, order),
+      customCards: areaId => (area(areaId) ? this._getAreaCustomCards(areaId) : []),
+      cardGridStyle: entry => this._customCardGridStyle(entry),
+      newCardId: () => this._customCardId(),
+    };
+  }
+
+  /** The entities of a room as the edit mode lists them: in their order, with the hidden ones. */
+  private _editAreaEntities(areaId: string): EntityConfig[] {
+    return this._sortAreaEntities(areaId, areaPageEntities(this._getEditableAreaEntities(areaId), this.hass, this.config, areaId));
+  }
+
+  /** A house information card in the edit mode; the cards of the device groups are one tile there. */
+  private _renderEditInformationCard(key: HomeInformationCardKey) {
+    const card = this._renderInformationCard(key);
+    if (card !== nothing) return card;
+    const meta = HOME_INFORMATION_CARD_META[key];
+    return html`
+      <div class="home-status-card">
+        <div class="status-card-icon"><ha-icon icon=${meta.icon}></ha-icon></div>
+        <div class="status-card-title">${this._t(meta.labelKey)}</div>
+      </div>
+    `;
+  }
+
+  // Area custom cards, grouped by placement around the standard area sections.
+  private _renderCustomCardSlot(areaId: string, placement: string) {
+    const cards = this._getAreaCustomCards(areaId).filter(entry => entry.placement === placement);
+    if (!cards.length) return nothing;
 
     return html`
-      <div
-        class=${classMap(classes)}
-        @dragover=${(event: DragEvent) => this._handleCustomSlotDragOver(event, areaId, placement, cards.length)}
-        @drop=${(event: DragEvent) => this._handleCustomCardDrop(event, areaId, placement, cards.length)}
-      >
-        ${(this._editMode && canEdit) || cards.length
-          ? html`
-              <div class="dd-custom-slot-head">
-                <div class="dd-custom-slot-title">
-                  <ha-icon icon="mdi:cards-outline"></ha-icon>
-                  <span>${this._editMode && canEdit ? label : this._t('layout.custom_cards')}</span>
-                </div>
-                ${this._editMode && canEdit ? html`
-                  <button class="dd-add-card-inline" @click=${() => this._addCard(areaId, placement, cards.length)}>
-                    <ha-icon icon="mdi:plus"></ha-icon>
-                    <span>${this._t('layout.add_card')}</span>
-                  </button>
-                ` : nothing}
-              </div>
-            `
-          : nothing}
+      <div class="dd-custom-section">
+        <div class="dd-custom-slot-head">
+          <div class="dd-custom-slot-title">
+            <ha-icon icon="mdi:cards-outline"></ha-icon>
+            <span>${this._t('layout.custom_cards')}</span>
+          </div>
+        </div>
         <div class="dd-custom-grid">
-          ${repeat(
-            cards,
-            entry => entry.id,
-            (entry, index) => this._renderCustomCard(areaId, entry, index)
-          )}
-          ${this._editMode && canEdit && cards.length === 0
-            ? html`
-                <button class="dd-add-card" @click=${() => this._addCard(areaId, placement, 0)}>
-                  <ha-icon icon="mdi:plus"></ha-icon>
-                  <span>${this._t('layout.add_card')}</span>
-                </button>
-              `
-            : nothing}
+          ${repeat(cards, entry => entry.id, entry => this._renderCustomCard(entry))}
         </div>
       </div>
     `;
   }
 
-  private _renderCustomCard(areaId: string, entry: NormalizedAreaCustomCard, index: number) {
-    const dragging = this._customCardDrag?.areaId === areaId && this._customCardDrag.cardId === entry.id;
-    const dragOver = this._customCardDragOver?.areaId === areaId &&
-      this._customCardDragOver.placement === entry.placement &&
-      this._customCardDragOver.index === index;
-
+  private _renderCustomCard(entry: NormalizedAreaCustomCard) {
     const classes = {
       'dd-custom-card-wrap': true,
       'dd-grid-full': entry.card?.grid_options?.columns === 'full',
-      editing: this._editMode,
-      dragging,
-      'drag-over': dragOver,
     };
 
     // dwains-dashboard-next-card-host manages the HA card in its own light DOM.
     return html`
-      <div
-        class=${classMap(classes)}
-        style=${styleMap(this._customCardGridStyle(entry.card))}
-        .draggable=${this._editMode}
-        @dragstart=${(event: DragEvent) => this._handleCustomCardDragStart(event, areaId, entry.id)}
-        @dragover=${(event: DragEvent) => this._handleCustomSlotDragOver(event, areaId, entry.placement, index)}
-        @drop=${(event: DragEvent) => this._handleCustomCardDrop(event, areaId, entry.placement, index)}
-        @dragend=${this._clearCustomCardDragState}
-      >
-        <div class="dd-card-toolbar">
-          <button class="drag" type="button" title=${this._t('layout.drag_card')} aria-label=${this._t('layout.drag_card')}>
-            <ha-icon icon="mdi:drag"></ha-icon>
-          </button>
-          <button
-            type="button"
-            title=${this._t('common.edit')}
-            aria-label=${this._t('common.edit')}
-            @click=${() => this._editCard(areaId, entry.id)}
-          >
-            <ha-icon icon="mdi:pencil"></ha-icon>
-          </button>
-          <button
-            class="del"
-            type="button"
-            title=${this._t('common.delete')}
-            aria-label=${this._t('common.delete')}
-            @click=${() => this._deleteCard(areaId, entry.id)}
-          >
-            <ha-icon icon="mdi:delete"></ha-icon>
-          </button>
-        </div>
+      <div class=${classMap(classes)} style=${styleMap(this._customCardGridStyle(entry.card))}>
         <dwains-dashboard-next-card-host .hass=${this.hass} .config=${entry.card}></dwains-dashboard-next-card-host>
       </div>
     `;
@@ -4741,79 +4883,15 @@ export class DwainsLayoutCard extends LitElement {
     return Number.isFinite(index) && index >= 0 ? index : undefined;
   }
 
-  private _placementIndexForCard(
-    entry: NormalizedAreaCustomCard,
-    placementCounts: Map<string, number>
-  ): number {
-    const index = placementCounts.get(entry.placement) || 0;
-    placementCounts.set(entry.placement, index + 1);
-    return index;
-  }
-
-  private _renderDomainCustomCardSlot(
-    areaId: string,
-    groupKey: string,
-    slotIndex: number,
-    entityCount: number
-  ) {
-    const canEdit = this._canManageDashboard();
-    if (!canEdit && this._editMode) this._editMode = false;
-
-    const placement = this._customCardPlacementInDomain(groupKey, slotIndex);
+  private _renderDomainCustomCardSlot(areaId: string, groupKey: string, slotIndex: number, entityCount: number) {
     const cards = this._getDomainSlotCustomCards(areaId, groupKey, slotIndex, entityCount);
-    const domainPlacementCardCount = cards.filter(entry => entry.placement === placement).length;
-    const placementCounts = new Map<string, number>();
-    const dragOver = this._customCardDragOver?.areaId === areaId &&
-      this._customCardDragOver.placement === placement &&
-      this._customCardDragOver.index === domainPlacementCardCount;
-
-    if (cards.length === 0 && !this._editMode) return nothing;
-
-    return html`
-      ${cards.map(entry => this._renderCustomCard(
-        areaId,
-        entry,
-        this._placementIndexForCard(entry, placementCounts)
-      ))}
-      ${this._editMode && canEdit ? html`
-        <button
-          class="dd-add-card dd-domain-add-card ${dragOver ? 'drag-over' : ''}"
-          @click=${() => this._addCard(areaId, placement, domainPlacementCardCount)}
-          @dragover=${(event: DragEvent) => this._handleCustomSlotDragOver(event, areaId, placement, domainPlacementCardCount)}
-          @drop=${(event: DragEvent) => this._handleCustomCardDrop(event, areaId, placement, domainPlacementCardCount)}
-        >
-          <ha-icon icon="mdi:plus"></ha-icon>
-          <span>${this._t('layout.add_card')}</span>
-        </button>
-      ` : nothing}
-    `;
+    return cards.length ? cards.map(entry => this._renderCustomCard(entry)) : nothing;
   }
 
   private _renderUngroupedCustomCardSlot(areaId: string, slotIndex: number) {
-    const canEdit = this._canManageDashboard();
-    if (!canEdit && this._editMode) this._editMode = false;
-
     const placement = `ungrouped:${Math.max(0, slotIndex)}`;
     const cards = this._getAreaCustomCards(areaId).filter((entry) => entry.placement === placement);
-    const dragOver = this._customCardDragOver?.areaId === areaId &&
-      this._customCardDragOver.placement === placement &&
-      this._customCardDragOver.index === cards.length;
-    if (!cards.length && !this._editMode) return nothing;
-
-    return html`
-      ${cards.map((entry, index) => this._renderCustomCard(areaId, entry, index))}
-      ${this._editMode && canEdit ? html`
-        <button
-          class="dd-add-card dd-domain-add-card ${dragOver ? 'drag-over' : ''}"
-          @click=${() => this._addCard(areaId, placement, cards.length)}
-          @dragover=${(event: DragEvent) => this._handleCustomSlotDragOver(event, areaId, placement, cards.length)}
-          @drop=${(event: DragEvent) => this._handleCustomCardDrop(event, areaId, placement, cards.length)}
-        >
-          <ha-icon icon="mdi:plus"></ha-icon>
-          <span>${this._t('layout.add_card')}</span>
-        </button>
-      ` : nothing}
-    `;
+    return cards.length ? cards.map(entry => this._renderCustomCard(entry)) : nothing;
   }
 
   // Dispatch een show-dialog event voor een (native HA) dialog dat al
@@ -4853,204 +4931,40 @@ export class DwainsLayoutCard extends LitElement {
       : [];
   }
 
-  private _getPersistableAreaCustomCards(areaId: string): AreaCustomCard[] {
-    return this._getAreaCustomCards(areaId).map(entry => ({
-      id: entry.id,
-      placement: entry.placement || 'bottom',
-      card: entry.card,
-    }));
-  }
-
-  private _normalizeAreaCustomCardsForSave(customCards: AreaCustomCard[]): AreaCustomCard[] {
-    return customCards.map(entry => ({
-      id: entry.id.startsWith('generated-') ? this._customCardId() : entry.id,
-      placement: entry.placement || 'bottom',
-      card: entry.card,
-    }));
-  }
-
-  private _insertIndexForPlacement(cards: AreaCustomCard[], placement: string, placementIndex: number): number {
-    let seenInPlacement = 0;
-    let lastInPlacement = -1;
-
-    for (let index = 0; index < cards.length; index += 1) {
-      const candidate = cards[index];
-      if (!candidate || candidate.placement !== placement) continue;
-      if (seenInPlacement >= placementIndex) return index;
-      seenInPlacement += 1;
-      lastInPlacement = index;
-    }
-
-    return lastInPlacement >= 0 ? lastInPlacement + 1 : cards.length;
-  }
-
-  private _insertAreaCustomCard(areaId: string, card: any, placement: string, placementIndex: number): void {
-    const cards = this._getPersistableAreaCustomCards(areaId);
-    const insertAt = this._insertIndexForPlacement(cards, placement, placementIndex);
-    cards.splice(insertAt, 0, {
-      id: this._customCardId(),
-      placement,
-      card,
-    });
-    void this._saveAreaCustomCards(areaId, cards);
-  }
-
-  private _replaceAreaCustomCard(areaId: string, cardId: string, card: any): void {
-    const cards = this._getPersistableAreaCustomCards(areaId);
-    const index = cards.findIndex(entry => entry.id === cardId);
-    if (index < 0) return;
-    const existing = cards[index];
-    if (!existing) return;
-    cards[index] = { ...existing, card };
-    void this._saveAreaCustomCards(areaId, cards);
-  }
-
-  private _addCard(areaId: string, placement = 'bottom', placementIndex = Number.POSITIVE_INFINITY) {
+  /** Pick a card to add: the picker of Home Assistant when it is loaded, otherwise a field for YAML. */
+  private _addLovelaceCard(name: string, onAdd: (card: any) => void): void {
     if (!this._canManageDashboard()) return;
-    // Probeer HA's eigen kaart-picker (+ visuele editor). Die is geladen zodra
-    // je 'm één keer in een normaal dashboard hebt gebruikt.
-    if (customElements.get('hui-dialog-create-card')) {
-      const areaName = this.config?.areas?.find(a => a.area_id === areaId)?.name || 'Dwains';
-      const lovelaceConfig = {
-        views: [{
-          title: areaName,
-          type: 'sections',
-          sections: [{ type: 'grid', cards: [] }],
-        }],
-      };
-      this._fireNativeDialog('hui-dialog-create-card', {
-        lovelaceConfig,
-        path: [0, 0],
-        saveConfig: (newConfig: any) => {
-          const newCards = newConfig?.views?.[0]?.sections?.[0]?.cards || [];
-          const added = newCards[newCards.length - 1];
-          if (added) {
-            this._insertAreaCustomCard(areaId, added, placement, placementIndex);
-          }
-        },
-      });
-    } else {
-      this._addCardYaml(areaId, placement, placementIndex);
-    }
-  }
-
-  private _editCard(areaId: string, cardId: string) {
-    if (!this._canManageDashboard()) return;
-    const existing = this._getAreaCustomCards(areaId).find(entry => entry.id === cardId)?.card;
-    if (!existing) return;
-
-    // Probeer HA's eigen visuele kaart-editor (formulier + code-toggle).
-    if (customElements.get('hui-dialog-edit-card')) {
-      const sectionConfig = { type: 'grid', cards: [existing] };
-      const lovelaceConfig = {
-        views: [{
-          title: 'Dwains',
-          type: 'sections',
-          sections: [sectionConfig],
-        }],
-      };
-      this._fireNativeDialog('hui-dialog-edit-card', {
-        lovelaceConfig,
-        cardConfig: existing,
-        sectionConfig,
-        saveCardConfig: (newCard: any) => {
-          if (newCard?.type) this._replaceAreaCustomCard(areaId, cardId, newCard);
-        },
-      });
-    } else {
-      this._editCardYaml(areaId, cardId);
-    }
-  }
-
-  private _addCardYaml(areaId: string, placement = 'bottom', placementIndex = Number.POSITIVE_INFINITY) {
-    if (!this._canManageDashboard()) return;
-    showCardEditorDialog(this, {
-      areaName: this.config?.areas?.find(a => a.area_id === areaId)?.name,
-      onSave: (card) => {
-        this._insertAreaCustomCard(areaId, card, placement, placementIndex);
-      },
-    });
-  }
-
-  private _editCardYaml(areaId: string, cardId: string) {
-    if (!this._canManageDashboard()) return;
-    const existing = this._getAreaCustomCards(areaId).find(entry => entry.id === cardId)?.card;
-    if (!existing) return;
-    showCardEditorDialog(this, {
-      card: existing,
-      areaName: this.config?.areas?.find(a => a.area_id === areaId)?.name,
-      onSave: (card) => {
-        this._replaceAreaCustomCard(areaId, cardId, card);
-      },
-    });
-  }
-
-  private async _deleteCard(areaId: string, cardId: string) {
-    if (!this._canManageDashboard()) return;
-    const confirmed = await this._showConfirmation(
-      this._t('layout.delete_card_confirm'),
-      this._t('layout.delete_card_message'),
-      { confirmLabel: this._t('common.delete'), destructive: true }
-    );
-    if (!confirmed) return;
-    const cards = this._getPersistableAreaCustomCards(areaId).filter(entry => entry.id !== cardId);
-    void this._saveAreaCustomCards(areaId, cards);
-  }
-
-  private _handleCustomCardDragStart(event: DragEvent, areaId: string, cardId: string): void {
-    if (!this._editMode || !this._canManageDashboard()) {
-      event.preventDefault();
+    // Home Assistant loads its picker once it was used on one of its own dashboards.
+    if (!customElements.get('hui-dialog-create-card')) {
+      showCardEditorDialog(this, { areaName: name, onSave: onAdd });
       return;
     }
+    this._fireNativeDialog('hui-dialog-create-card', {
+      lovelaceConfig: { views: [{ title: name, type: 'sections', sections: [{ type: 'grid', cards: [] }] }] },
+      path: [0, 0],
+      saveConfig: (newConfig: any) => {
+        const added = (newConfig?.views?.[0]?.sections?.[0]?.cards || []).at(-1);
+        if (added) onAdd(added);
+      },
+    });
+  }
 
-    this._clearGeneratedCardDragState();
-    this._customCardDrag = { areaId, cardId };
-    this._customCardDragOver = null;
-    event.dataTransfer?.setData('text/plain', cardId);
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
+  private _editLovelaceCard(card: any, name: string, onSave: (card: any) => void): void {
+    if (!this._canManageDashboard()) return;
+    if (!customElements.get('hui-dialog-edit-card')) {
+      showCardEditorDialog(this, { card, areaName: name, onSave });
+      return;
     }
+    const sectionConfig = { type: 'grid', cards: [card] };
+    this._fireNativeDialog('hui-dialog-edit-card', {
+      lovelaceConfig: { views: [{ title: 'Dwains', type: 'sections', sections: [sectionConfig] }] },
+      cardConfig: card,
+      sectionConfig,
+      saveCardConfig: (newCard: any) => {
+        if (newCard?.type) onSave(newCard);
+      },
+    });
   }
-
-  private _handleCustomSlotDragOver(event: DragEvent, areaId: string, placement: string, index: number): void {
-    if (!this._editMode || !this._customCardDrag || this._customCardDrag.areaId !== areaId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-    this._customCardDragOver = { areaId, placement, index };
-  }
-
-  private _handleCustomCardDrop(event: DragEvent, areaId: string, placement: string, placementIndex: number): void {
-    if (!this._customCardDrag || this._customCardDrag.areaId !== areaId) return;
-    event.preventDefault();
-    event.stopPropagation();
-
-    this._moveAreaCustomCard(areaId, this._customCardDrag.cardId, placement, placementIndex);
-    this._clearCustomCardDragState();
-  }
-
-  private _moveAreaCustomCard(areaId: string, cardId: string, placement: string, placementIndex: number): void {
-    const cards = this._getPersistableAreaCustomCards(areaId);
-    const currentIndex = cards.findIndex(entry => entry.id === cardId);
-    if (currentIndex < 0) return;
-
-    const [card] = cards.splice(currentIndex, 1);
-    if (!card) return;
-
-    // Dropping a card on another card takes that card's position, in both
-    // directions. Dropping on the end of a section clamps to the last slot.
-    card.placement = placement;
-    const insertAt = this._insertIndexForPlacement(cards, placement, placementIndex);
-    cards.splice(insertAt, 0, card);
-    void this._saveAreaCustomCards(areaId, cards);
-  }
-
-  private _clearCustomCardDragState = (): void => {
-    this._customCardDrag = null;
-    this._customCardDragOver = null;
-  };
 
   private _getDashboardUrlPath(): string | undefined {
     const seg = window.location.pathname.split('/')[1];
@@ -5058,46 +4972,18 @@ export class DwainsLayoutCard extends LitElement {
     return seg;
   }
 
-  private async _saveAreaCustomCards(areaId: string, customCards: AreaCustomCard[]): Promise<void> {
-    const cardsToSave = this._normalizeAreaCustomCardsForSave(customCards);
-    await this._saveAreaOptionsPatch(areaId, { custom_cards: cardsToSave });
-  }
-
   private async _saveAreaOptionsPatch(areaId: string, patch: Record<string, any>): Promise<void> {
     if (!this._canManageDashboard()) return;
-    const keepEditing = this._editMode && this._selectedView === 'area' && this._selectedArea === areaId;
-    if (keepEditing) this._rememberAreaEditMode(areaId);
-
-    // Update local config immediately so drag and visibility actions feel responsive.
-    const prevOptions: any = this.config.areas_options || {};
-    this.config = {
-      ...this.config,
-      areas_options: {
-        ...prevOptions,
-        [areaId]: { ...(prevOptions[areaId] || {}), ...patch },
-      },
-    };
-    if (keepEditing) this._editMode = true;
-    this.requestUpdate();
-
+    const options = this.config.areas_options || {};
+    // Shown right away, without waiting for Home Assistant.
+    this.config = { ...this.config, areas_options: { ...options, [areaId]: { ...options[areaId], ...patch } } };
     try {
-      // Queued behind other dashboard saves and applied to the latest stored config.
-      await updateStoredDashboardStrategy(this.hass, this._getDashboardUrlPath(), (strat, lovelaceConfig) => {
-        if (!strat) {
-          console.warn('⚠️ No dashboard strategy found; area options were not saved', lovelaceConfig);
-          return null;
-        }
-        const stratOptions = strat.areas_options || {};
-        return {
-          ...strat,
-          areas_options: {
-            ...stratOptions,
-            [areaId]: { ...(stratOptions[areaId] || {}), ...patch },
-          },
-        };
-      });
+      await updateStoredDashboardStrategy(this.hass, this._getDashboardUrlPath(), strategy => strategy ? {
+        ...strategy,
+        areas_options: { ...strategy.areas_options, [areaId]: { ...strategy.areas_options?.[areaId], ...patch } },
+      } : null);
     } catch (e) {
-      console.error('❌ Saving area options failed:', e);
+      console.error('Saving area options failed:', e);
       this._showToast(this._t('layout.save_card_failed', { error: String(e) }));
     }
   }
@@ -5376,26 +5262,23 @@ export class DwainsLayoutCard extends LitElement {
       this._mobileEntityGroups(area.area_id, orderedEntities)
     );
     if (!groups.length) return nothing;
-    const renderedGroups = this._isMobile && !this._editMode && !this._renderAllMobileAreaEntities && groups.length > MOBILE_INITIAL_ENTITY_GROUPS
+    const renderedGroups = this._isMobile && !this._renderAllMobileAreaEntities && groups.length > MOBILE_INITIAL_ENTITY_GROUPS
       ? groups.slice(0, MOBILE_INITIAL_ENTITY_GROUPS)
       : groups;
 
     return html`
       <section class="mobile-entities-section layout-${this._mobileEntityLayout}">
-        ${renderedGroups.map((group, groupIndex) => {
+        ${renderedGroups.map(group => {
           const controllableEntities = this._mobileControllableEntities(group.entities);
           const hasActions = controllableEntities.length > 0;
           // A master switch shows "2 of 5 on", which already tells how many there are.
           const showsMasterCount = this._mobileDomainMasterShowsCount(controllableEntities);
           const gridMode = this._mobileEntityLayout === 'grid';
-          const renderedEntities = this._isMobile && !this._editMode && !this._renderAllMobileAreaEntities && group.entities.length > MOBILE_INITIAL_ENTITY_CARDS
+          const renderedEntities = this._isMobile && !this._renderAllMobileAreaEntities && group.entities.length > MOBILE_INITIAL_ENTITY_CARDS
             ? group.entities.slice(0, MOBILE_INITIAL_ENTITY_CARDS)
             : group.entities;
-          const renderedEntityIds = renderedEntities.map(entity => entity.entity_id);
-          // Edit mode keeps every group open, so all card slots stay reachable.
-          const collapsible = !this._editMode;
           const collapseKey = `${area.area_id}:${group.key}`;
-          const collapsed = collapsible && this._collapsedAreaGroups.has(collapseKey);
+          const collapsed = this._collapsedAreaGroups.has(collapseKey);
           const railId = `mobile-group-${group.key}`;
           const titleCopy = html`
             <span class="mobile-domain-title-copy">
@@ -5411,19 +5294,7 @@ export class DwainsLayoutCard extends LitElement {
               class=${classMap({
                 'mobile-domain-group': true,
                 'is-collapsed': collapsed,
-                'group-editing': this._editMode && this._canManageDashboard(),
-                'group-dragging': this._generatedGroupDrag?.areaId === area.area_id &&
-                  this._generatedGroupDrag.groupKey === group.key,
-                'group-drag-over': this._generatedGroupDragOver?.areaId === area.area_id &&
-                  this._generatedGroupDragOver.groupKey === group.key,
               })}
-              @dragover=${(event: DragEvent) => this._handleGeneratedGroupDragOver(event, area.area_id, group.key)}
-              @drop=${(event: DragEvent) => this._handleGeneratedGroupDrop(
-                event,
-                area.area_id,
-                group.key,
-                groups.map(item => item.key)
-              )}
             >
               <div class="mobile-domain-header">
                 <div class="mobile-domain-title">
@@ -5440,71 +5311,19 @@ export class DwainsLayoutCard extends LitElement {
                           <ha-icon icon=${gridMode ? 'mdi:view-carousel-outline' : 'mdi:view-grid-outline'}></ha-icon>
                         </button>
                       `}
-                  ${collapsible ? html`
-                    <button
-                      class="mobile-domain-collapse"
-                      type="button"
-                      aria-expanded=${collapsed ? 'false' : 'true'}
-                      aria-controls=${railId}
-                      title=${this._t(collapsed ? 'layout.expand_group' : 'layout.collapse_group')}
-                      @click=${() => this._toggleAreaGroupCollapsed(collapseKey)}
-                    >
-                      ${titleCopy}
-                      <ha-icon class="mobile-domain-collapse-icon" icon="mdi:chevron-down" aria-hidden="true"></ha-icon>
-                    </button>
-                  ` : titleCopy}
+                  <button
+                    class="mobile-domain-collapse"
+                    type="button"
+                    aria-expanded=${collapsed ? 'false' : 'true'}
+                    aria-controls=${railId}
+                    title=${this._t(collapsed ? 'layout.expand_group' : 'layout.collapse_group')}
+                    @click=${() => this._toggleAreaGroupCollapsed(collapseKey)}
+                  >
+                    ${titleCopy}
+                    <ha-icon class="mobile-domain-collapse-icon" icon="mdi:chevron-down" aria-hidden="true"></ha-icon>
+                  </button>
                 </div>
                 <div class="mobile-domain-header-actions">
-                  ${this._editMode && this._canManageDashboard() ? html`
-                    <button
-                      class="mobile-domain-order-button"
-                      type="button"
-                      title=${this._t('settings.move_up')}
-                      aria-label=${this._t('settings.move_up')}
-                      ?disabled=${groupIndex === 0}
-                      @click=${(event: Event) => this._moveGeneratedGroup(
-                        event,
-                        area.area_id,
-                        groups.map(item => item.key),
-                        groupIndex,
-                        -1
-                      )}
-                    >
-                      <ha-icon icon="mdi:arrow-up"></ha-icon>
-                    </button>
-                    <button
-                      class="mobile-domain-order-button"
-                      type="button"
-                      title=${this._t('settings.move_down')}
-                      aria-label=${this._t('settings.move_down')}
-                      ?disabled=${groupIndex === groups.length - 1}
-                      @click=${(event: Event) => this._moveGeneratedGroup(
-                        event,
-                        area.area_id,
-                        groups.map(item => item.key),
-                        groupIndex,
-                        1
-                      )}
-                    >
-                      <ha-icon icon="mdi:arrow-down"></ha-icon>
-                    </button>
-                    <button
-                      class="mobile-domain-drag-handle"
-                      type="button"
-                      draggable="true"
-                      title=${this._t('layout.drag_group')}
-                      aria-label=${this._t('layout.drag_group')}
-                      @dragstart=${(event: DragEvent) => this._handleGeneratedGroupDragStart(
-                        event,
-                        area.area_id,
-                        group.key
-                      )}
-                      @dragend=${this._clearGeneratedGroupDragState}
-                      @click=${(event: Event) => event.stopPropagation()}
-                    >
-                      <ha-icon icon="mdi:drag"></ha-icon>
-                    </button>
-                  ` : nothing}
                   ${hasActions ? this._renderMobileDomainMaster(group, controllableEntities) : nothing}
                 </div>
 	              </div>
@@ -5515,7 +5334,7 @@ export class DwainsLayoutCard extends LitElement {
 	                    renderedEntities,
 	                    entity => entity.entity_id,
 	                    (entity, index) => html`
-                        ${this._renderEditableGeneratedCard(area, entity, group.key, index, renderedEntityIds)}
+                        ${this._renderMobileEntityCard(area, entity)}
                         ${this._renderDomainCustomCardSlot(area.area_id, group.key, index + 1, renderedEntities.length)}
                       `
 	                  )}
@@ -5544,7 +5363,7 @@ export class DwainsLayoutCard extends LitElement {
       entry.placement.startsWith('domain:') ||
       entry.placement.startsWith('after:')
     );
-    if (!entities.length && !hasPlacedCustomCards && !this._editMode) return nothing;
+    if (!entities.length && !hasPlacedCustomCards) return nothing;
 
     const gridMode = this._mobileEntityLayout === 'grid';
     const groupTotals = new Map<string, number>();
@@ -5561,7 +5380,6 @@ export class DwainsLayoutCard extends LitElement {
       entities.length,
       new Set(groupTotals.keys())
     );
-    const overflowPlacementCounts = new Map<string, number>();
     return html`
       <section class="mobile-entities-section area-ungrouped-entities layout-${this._mobileEntityLayout}">
         <div class="mobile-domain-group area-ungrouped-group">
@@ -5593,22 +5411,12 @@ export class DwainsLayoutCard extends LitElement {
                 ${groupIndex === 0
                   ? this._renderDomainCustomCardSlot(area.area_id, groupKey, 0, groupTotal)
                   : nothing}
-                ${this._renderEditableGeneratedCard(
-                  area,
-                  entity,
-                  UNGROUPED_AREA_EDIT_GROUP,
-                  entityIndex,
-                  entities.map(item => item.entity_id)
-                )}
+                ${this._renderMobileEntityCard(area, entity)}
                 ${this._renderDomainCustomCardSlot(area.area_id, groupKey, groupIndex + 1, groupTotal)}
                 ${this._renderUngroupedCustomCardSlot(area.area_id, entityIndex + 1)}
               `;
             })}
-            ${overflowCards.map(entry => this._renderCustomCard(
-              area.area_id,
-              entry,
-              this._placementIndexForCard(entry, overflowPlacementCounts)
-            ))}
+            ${overflowCards.map(entry => this._renderCustomCard(entry))}
           </div>
         </div>
       </section>
@@ -5870,276 +5678,49 @@ export class DwainsLayoutCard extends LitElement {
     });
   }
 
-  private _renderEditableGeneratedCard(
-    area: AreaConfig,
-    entity: EntityConfig,
-    groupKey: string,
-    index: number,
-    orderedEntityIds: string[]
-  ) {
-    if (!this._editMode || !this._canManageDashboard()) {
-      return this._renderMobileEntityCard(area, entity);
-    }
-
-    const hidden = this._isAreaEntityHidden(area.area_id, entity.entity_id);
-    const dragging = this._generatedCardDrag?.areaId === area.area_id &&
-      this._generatedCardDrag.entityId === entity.entity_id;
-    const dragOver = this._generatedCardDragOver?.areaId === area.area_id &&
-      this._generatedCardDragOver.entityId === entity.entity_id &&
-      this._generatedCardDragOver.groupKey === groupKey;
-
-    return html`
-      <div
-        class=${classMap({
-          'dd-generated-card-wrap': true,
-          editing: true,
-          'is-hidden': hidden,
-          dragging,
-          'drag-over': dragOver,
-        })}
-        draggable="true"
-        @dragstart=${(event: DragEvent) => this._handleGeneratedCardDragStart(event, area.area_id, entity.entity_id, groupKey)}
-        @dragover=${(event: DragEvent) => this._handleGeneratedCardDragOver(event, area.area_id, entity.entity_id, groupKey)}
-        @drop=${(event: DragEvent) => this._handleGeneratedCardDrop(event, area.area_id, groupKey, index, orderedEntityIds)}
-        @dragend=${this._clearGeneratedCardDragState}
-        @click=${(event: Event) => event.stopPropagation()}
-      >
-        <div class="dd-generated-card-toolbar">
-          <button type="button" title=${this._t('layout.drag_card')} aria-label=${this._t('layout.drag_card')}>
-            <ha-icon icon="mdi:drag"></ha-icon>
-          </button>
-          <button
-            type="button"
-            title=${this._t(hidden ? 'common.show' : 'common.hide')}
-            aria-label=${this._t(hidden ? 'common.show' : 'common.hide')}
-            aria-pressed=${hidden ? 'true' : 'false'}
-            @click=${(event: Event) => this._toggleGeneratedCardVisibility(event, area.area_id, entity.entity_id)}
-          >
-            <ha-icon icon=${hidden ? 'mdi:eye' : 'mdi:eye-off-outline'}></ha-icon>
-          </button>
-        </div>
-        ${this._renderMobileEntityCard(area, entity)}
-      </div>
-    `;
-  }
-
-  private _handleGeneratedGroupDragStart(event: DragEvent, areaId: string, groupKey: string): void {
-    if (!this._editMode || !this._canManageDashboard()) {
-      event.preventDefault();
-      return;
-    }
-
-    event.stopPropagation();
-    this._clearCustomCardDragState();
-    this._clearGeneratedCardDragState();
-    this._generatedGroupDrag = { areaId, groupKey };
-    this._generatedGroupDragOver = null;
-    event.dataTransfer?.setData('text/plain', groupKey);
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
-  }
-
-  private _handleGeneratedGroupDragOver(event: DragEvent, areaId: string, groupKey: string): void {
-    const drag = this._generatedGroupDrag;
-    if (!this._editMode || !drag || drag.areaId !== areaId) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    this._generatedGroupDragOver = { areaId, groupKey };
-  }
-
-  private _handleGeneratedGroupDrop(
-    event: DragEvent,
-    areaId: string,
-    targetGroupKey: string,
-    orderedGroupKeys: string[]
-  ): void {
-    const drag = this._generatedGroupDrag;
-    if (!drag || drag.areaId !== areaId) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    const currentIndex = orderedGroupKeys.indexOf(drag.groupKey);
-    const targetIndex = orderedGroupKeys.indexOf(targetGroupKey);
-    if (currentIndex < 0 || targetIndex < 0 || currentIndex === targetIndex) {
-      this._clearGeneratedGroupDragState();
-      return;
-    }
-
-    const reordered = [...orderedGroupKeys];
-    const [moved] = reordered.splice(currentIndex, 1);
-    if (moved) reordered.splice(targetIndex, 0, moved);
-    void this._saveAreaOptionsPatch(areaId, { group_order: reordered });
-    this._clearGeneratedGroupDragState();
-  }
-
-  private _moveGeneratedGroup(
-    event: Event,
-    areaId: string,
-    orderedGroupKeys: string[],
-    index: number,
-    direction: -1 | 1
-  ): void {
-    event.preventDefault();
-    event.stopPropagation();
-    const targetIndex = index + direction;
-    if (targetIndex < 0 || targetIndex >= orderedGroupKeys.length) return;
-
-    const reordered = [...orderedGroupKeys];
-    const [moved] = reordered.splice(index, 1);
-    if (!moved) return;
-    reordered.splice(targetIndex, 0, moved);
-    void this._saveAreaOptionsPatch(areaId, { group_order: reordered });
-  }
-
-  private _clearGeneratedGroupDragState = (): void => {
-    this._generatedGroupDrag = null;
-    this._generatedGroupDragOver = null;
-  };
-
-  private _handleGeneratedCardDragStart(
-    event: DragEvent,
-    areaId: string,
-    entityId: string,
-    groupKey: string
-  ): void {
-    if (!this._editMode || !this._canManageDashboard()) {
-      event.preventDefault();
-      return;
-    }
-
-    this._clearCustomCardDragState();
-    this._generatedCardDrag = { areaId, entityId, groupKey };
-    this._generatedCardDragOver = null;
-    event.dataTransfer?.setData('text/plain', entityId);
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
-  }
-
-  private _handleGeneratedCardDragOver(
-    event: DragEvent,
-    areaId: string,
-    entityId: string,
-    groupKey: string
-  ): void {
-    const drag = this._generatedCardDrag;
-    if (!this._editMode || !drag || drag.areaId !== areaId || drag.groupKey !== groupKey) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    this._generatedCardDragOver = { areaId, entityId, groupKey };
-  }
-
-  private _handleGeneratedCardDrop(
-    event: DragEvent,
-    areaId: string,
-    groupKey: string,
-    dropIndex: number,
-    orderedEntityIds: string[]
-  ): void {
-    const drag = this._generatedCardDrag;
-    if (!drag || drag.areaId !== areaId || drag.groupKey !== groupKey) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    const currentIndex = orderedEntityIds.indexOf(drag.entityId);
-    if (currentIndex < 0) {
-      this._clearGeneratedCardDragState();
-      return;
-    }
-
-    const reordered = [...orderedEntityIds];
-    const [moved] = reordered.splice(currentIndex, 1);
-    if (!moved) {
-      this._clearGeneratedCardDragState();
-      return;
-    }
-    reordered.splice(Math.max(0, Math.min(dropIndex, reordered.length)), 0, moved);
-
-    if (groupKey === UNGROUPED_AREA_EDIT_GROUP) {
+  /** The stored order of a group after its tiles were put in this order. */
+  private _entityOrderPatch(areaId: string, groupKey: string, reordered: string[]): Record<string, unknown> {
+    const areaOptions = this.config?.areas_options?.[areaId];
+    if (areaOptions?.entity_layout === 'ungrouped') {
       // Entities the page does not show (hidden by a setting) keep their place.
-      const existingOrder = this.config?.areas_options?.[areaId]?.entity_order || [];
-      void this._saveAreaOptionsPatch(areaId, { entity_order: mergeReorderedSubset(existingOrder, reordered) });
-      this._clearGeneratedCardDragState();
-      return;
+      return { entity_order: mergeReorderedSubset(areaOptions.entity_order || [], reordered) };
     }
 
-    const strategyGroups = new Set(
-      reordered.map(entityId => this._areaStrategyGroupKey(entityId) || groupKey)
-    );
+    const strategyGroups = new Set(reordered.map(entityId => this._areaStrategyGroupKey(entityId) || groupKey));
     const useMobileGroup = strategyGroups.size !== 1;
     const storageGroup = useMobileGroup ? groupKey : Array.from(strategyGroups)[0] || groupKey;
-    const areaOptions = this.config?.areas_options?.[areaId];
     const groupsOptions = areaOptions?.groups_options || {};
     const groupOptions = groupsOptions[storageGroup] || {};
-    const editableEntities = this._getEditableAreaEntities(areaId);
-    const eligibleEntityIds = editableEntities
+    // The group can hold tiles of other groups of the page, such as the switches
+    // next to the sensors. Those keep the order they have now.
+    const eligible = this._sortAreaEntities(areaId, this._getEditableAreaEntities(areaId))
       .filter(entity => useMobileGroup
         ? this._mobileEntityTypeKey(entity.entity_id) === groupKey
         : (this._areaStrategyGroupKey(entity.entity_id) || groupKey) === storageGroup)
       .map(entity => entity.entity_id);
-    const existingOrder = groupOptions.order || [];
-    const baseOrder = [
-      ...existingOrder.filter((entityId, index) =>
-        eligibleEntityIds.includes(entityId) && existingOrder.indexOf(entityId) === index),
-      ...eligibleEntityIds.filter(entityId => !existingOrder.includes(entityId)),
-    ];
-    const movedIds = new Set(reordered);
-    let movedIndex = 0;
-    const mergedOrder = baseOrder.map(entityId =>
-      movedIds.has(entityId) ? reordered[movedIndex++] || entityId : entityId
-    );
-
-    void this._saveAreaOptionsPatch(areaId, {
-      groups_options: {
-        ...groupsOptions,
-        [storageGroup]: {
-          ...groupOptions,
-          order: mergedOrder,
-        },
-      },
-    });
-    this._clearGeneratedCardDragState();
+    const order = mergeReorderedSubset(mergeReorderedSubset(groupOptions.order || [], eligible), reordered);
+    return { groups_options: { ...groupsOptions, [storageGroup]: { ...groupOptions, order } } };
   }
 
-  private _clearGeneratedCardDragState = (): void => {
-    this._generatedCardDrag = null;
-    this._generatedCardDragOver = null;
-  };
+  private _toggleEntityPatch(areaId: string, entityId: string): Record<string, unknown> {
+    const groupsOptions = this.config?.areas_options?.[areaId]?.groups_options || {};
+    const nextGroups: Record<string, EntitiesDisplay> = Object.fromEntries(
+      Object.entries(groupsOptions).map(([key, options]) => [
+        key,
+        options.hidden?.includes(entityId) ? { ...options, hidden: options.hidden.filter(id => id !== entityId) } : options,
+      ])
+    );
+    if (!this._isAreaEntityHidden(areaId, entityId)) {
+      const storageGroup = this._areaStrategyGroupKey(entityId) || this._mobileEntityTypeKey(entityId) || 'others';
+      const storageOptions = nextGroups[storageGroup] || {};
+      nextGroups[storageGroup] = { ...storageOptions, hidden: [...(storageOptions.hidden || []), entityId] };
+    }
+    return { groups_options: nextGroups };
+  }
 
   private _isAreaEntityHidden(areaId: string, entityId: string): boolean {
     const groupsOptions = this.config?.areas_options?.[areaId]?.groups_options || {};
     return Object.values(groupsOptions).some(group => group.hidden?.includes(entityId));
-  }
-
-  private _toggleGeneratedCardVisibility(event: Event, areaId: string, entityId: string): void {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!this._canManageDashboard()) return;
-
-    const areaOptions = this.config?.areas_options?.[areaId];
-    const groupsOptions = areaOptions?.groups_options || {};
-    const currentlyHidden = this._isAreaEntityHidden(areaId, entityId);
-    const nextGroups: Record<string, EntitiesDisplay> = Object.fromEntries(
-      Object.entries(groupsOptions).map(([key, options]) => [
-        key,
-        { ...options, hidden: (options.hidden || []).filter(id => id !== entityId) },
-      ])
-    );
-
-    if (!currentlyHidden) {
-      const storageGroup = this._areaStrategyGroupKey(entityId) ||
-        this._mobileEntityTypeKey(entityId) ||
-        'others';
-      const storageOptions = nextGroups[storageGroup] || {};
-      nextGroups[storageGroup] = {
-        ...storageOptions,
-        hidden: [...(storageOptions.hidden || []), entityId],
-      };
-    }
-
-    void this._saveAreaOptionsPatch(areaId, { groups_options: nextGroups });
   }
 
   private _areaStrategyGroupKey(entityId: string): string | undefined {
@@ -7207,8 +6788,7 @@ export class DwainsLayoutCard extends LitElement {
     this._selectedView = view;
     if (view === 'home') {
       this._selectedArea = null;
-      this._editMode = false;
-      this._rememberAreaEditMode(null);
+      void this._endEdit(true);
       this._updateUrlArea(null);
       this._clearSettingsEditState();
     }
@@ -7221,8 +6801,7 @@ export class DwainsLayoutCard extends LitElement {
     this._resetAreaHeaderScrollState(true);
     this._selectedArea = areaId;
     this._selectedView = 'area';
-    this._editMode = false;
-    this._rememberAreaEditMode(null);
+    void this._endEdit(true);
     this._clearSettingsEditState();
     this._closeMobileNav(true);
     this._updateUrlArea(areaId);
@@ -7291,8 +6870,7 @@ export class DwainsLayoutCard extends LitElement {
     this._selectedView = 'home';
     this._selectedArea = null;
     this._resetAreaHeaderScrollState(false);
-    this._editMode = false;
-    this._rememberAreaEditMode(null);
+    void this._endEdit(true);
     this._updateUrlArea(null);
     this._clearSettingsEditState();
     this._openMobileNav(event?.currentTarget as HTMLElement | undefined);
@@ -7896,8 +7474,7 @@ export class DwainsLayoutCard extends LitElement {
     this._resetAreaHeaderScrollState(true);
     this._selectedArea = null;
     this._selectedView = 'settings';
-    this._editMode = false;
-    this._rememberAreaEditMode(null);
+    void this._endEdit(true);
     this._updateUrlArea(null);
     this._pendingSettingsDraft = settingsDrafts.get(this._settingsDraftKey());
     this._settingsDirty = Boolean(this._pendingSettingsDraft);

@@ -2,6 +2,42 @@ import { css } from 'lit';
 
 /** Notices, the child lock and the Today section of the Home page. */
 export const homeExtrasStyles = css`
+  /* Tiles made wide in the edit mode: two columns, or a wider card in a row that scrolls. */
+  .home-view .favorite-card-wrapper.wide,
+  .home-view .home-camera-card.wide,
+  .layout-container.sidebar-collapsed .mobile-area-card.wide {
+    grid-column: span 2;
+  }
+
+  /* Holding the name of a section starts the edit mode, so it is not text to select. */
+  .home-view :is(.home-status-heading, .favorites-header, .mobile-section-heading) {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  @media (max-width: 768px) {
+    .home-view .home-camera-card.wide {
+      grid-column: auto;
+    }
+
+    .home-view .mobile-home-section.layout-grid .mobile-area-card.wide {
+      grid-column: 1 / -1;
+    }
+
+    .home-view .home-favorites-section.layout-grid .favorite-card-wrapper.wide {
+      grid-column: 1 / -1;
+    }
+
+    .home-view .home-favorites-section:not(.layout-grid) .favorite-card-wrapper.wide {
+      flex-basis: 300px;
+    }
+
+    .home-view .mobile-home-section:not(.layout-grid) .mobile-area-card.wide {
+      flex-basis: 260px;
+    }
+  }
+
   .welcome-notices {
     display: flex;
     flex-wrap: wrap;

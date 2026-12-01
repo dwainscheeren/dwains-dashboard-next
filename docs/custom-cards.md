@@ -11,10 +11,11 @@ Custom cards can be placed:
 - Between generated domain cards
 - After generated cards in a domain section
 - At the bottom of an area
+- On Home, in the Custom cards section
 
 ## Editing
 
-When edit mode is enabled, custom card slots and card controls are shown. You can add, edit, delete and reorder cards without leaving edit mode.
+In the [edit mode](edit-mode.html) you add, edit, remove and move cards. Drag a card to another place, or to another group of the room.
 
 ## YAML
 
