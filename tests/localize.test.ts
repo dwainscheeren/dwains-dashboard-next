@@ -19,6 +19,8 @@ describe('ddLang', () => {
     ['en-GB', 'en'],
     ['fr-CA', 'fr'],
     ['ru', 'ru'],
+    ['cs', 'cs'],
+    ['cs-CZ', 'cs'],
     ['zh-TW', 'zh-hant'],
     ['zh-HK', 'zh-hant'],
     ['zh-Hant', 'zh-hant'],
@@ -109,6 +111,13 @@ describe('ddLocalizePlural', () => {
   ])('uses the Russian plural form for %s devices', async (count, expected) => {
     await loadTranslations('ru');
     expect(ddLocalizePlural(hass('ru'), 'common.device', count)).toBe(expected);
+  });
+
+  it('uses the Czech forms for one, a few and many', async () => {
+    await loadTranslations('cs');
+    const entities = [1, 2, 4, 5, 0, 22].map((count) => ddLocalizePlural(hass('cs'), 'common.entity', count));
+    expect(entities).toEqual(['1 entita', '2 entity', '4 entity', '5 entit', '0 entit', '22 entit']);
+    expect(ddLocalizePlural(hass('cs'), 'status.light_on', 3)).toBe('3 světla zapnuta');
   });
 
   it('uses Russian few and many with adjective agreement', async () => {

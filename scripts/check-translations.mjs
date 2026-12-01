@@ -14,7 +14,10 @@ const localeFiles = fs
 const placeholderPattern = /\{[a-zA-Z0-9_]+\}/g;
 const extraPluralForms = /\.(zero|two|few|many)$/;
 // Plural forms a language must provide on top of one/other.
-const requiredPluralForms = new Map([['ru.ts', ['few', 'many']]]);
+const requiredPluralForms = new Map([
+  ['cs.ts', ['few']],
+  ['ru.ts', ['few', 'many']],
+]);
 // No typographic dashes or curly quotes in UI text. CJK corner brackets and
 // full-width punctuation are fine.
 const bannedCharacters = new Map([
