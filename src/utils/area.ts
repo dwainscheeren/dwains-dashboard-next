@@ -10,6 +10,7 @@ import {
 } from './energy-prefs';
 import { splitUpstreamPower } from './power-hierarchy';
 import { ALARM_URGENT_DEVICE_CLASSES, ALWAYS_URGENT_DEVICE_CLASSES } from './status-urgency';
+import { getStatusExcludedEntityIdSet } from './entity-lookups';
 
 // Area data is cached per area and reused as long as every input is the same
 // object as before: the area, its entity list, the state object of each of
@@ -26,6 +27,7 @@ interface AreaDataCacheEntry {
   formatEntityState: unknown;
   registry: unknown;
   areasOptions: unknown;
+  statusExcluded: unknown;
   /**
    * The energy settings the wattage was computed with: the power sensors it
    * was limited to and the device hierarchy it was split with. Unchanged
@@ -65,6 +67,7 @@ const cachedAreaData = (
     cached.formatEntityState !== hass.formatEntityState ||
     cached.registry !== getEntityRegistry(hass) ||
     cached.areasOptions !== config?.areas_options ||
+    cached.statusExcluded !== config?.settings?.status_excluded_entities ||
     cached.energy !== getEnergyPowerConfig(hass) ||
     cached.temperatureState !== (areaRegistry?.temperature_entity_id ? hass.states[areaRegistry.temperature_entity_id] : undefined) ||
     cached.humidityState !== (areaRegistry?.humidity_entity_id ? hass.states[areaRegistry.humidity_entity_id] : undefined)
@@ -216,9 +219,13 @@ export const getAreaData = (area: AreaConfig, hass: HomeAssistant, areaEntities:
     motion: { total: 0, on: 0 }
   };
 
+  const statusExcluded = getStatusExcludedEntityIdSet(config);
+
   areaEntities.forEach(entity => {
     const state = hass.states[entity.entity_id];
     if (!state) return;
+    // Left out of the badges and alerts in the settings.
+    if (statusExcluded.has(entity.entity_id)) return;
 
     const domain = getEntityDomain(entity.entity_id);
 
@@ -303,6 +310,7 @@ export const getAreaData = (area: AreaConfig, hass: HomeAssistant, areaEntities:
     formatEntityState: hass.formatEntityState,
     registry: getEntityRegistry(hass),
     areasOptions: config?.areas_options,
+    statusExcluded: config?.settings?.status_excluded_entities,
     energy,
     checkedStates: hass.states,
     data: areaData,

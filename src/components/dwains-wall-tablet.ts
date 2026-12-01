@@ -11,6 +11,12 @@ import { getDomainStates } from '../utils/state-index';
 import { getEntityRegistry } from '../utils/entity-registry';
 import { formatValueWithUnit } from '../utils/unit-format';
 import { getWeatherIcon } from '../utils/weather';
+import { calendarColor, chosenCalendars, dueTodos, upcomingOnDay, type AgendaEvent, type AgendaTodo } from '../utils/agenda';
+import { AGENDA_CHANGED_EVENT, agendaData } from '../utils/agenda-store';
+import { DOORBELL_CLOSED_EVENT, DOORBELL_OPENED_EVENT, isDoorbellOpen } from '../utils/doorbell';
+import { viewerFilter } from '../utils/viewer-access';
+import { ScreenWakeLock } from '../utils/wake-lock';
+import { formatEntityStateWithUnit } from '../utils/unit-format';
 import {
   browseMedia,
   collectSlideshowImages,
@@ -70,6 +76,9 @@ const MENU_GUARD_MS = 400;
 const HA_NARROW_QUERY = '(max-width: 870px)';
 const DIALOG_CLOSE_TIMEOUT_MS = 500;
 const MAX_DIALOG_CLOSE_STEPS = 5;
+/** Lines below the clock: more does not fit, and it should be read at a glance. */
+const SCREENSAVER_MAX_EVENTS = 4;
+const SCREENSAVER_MAX_TODOS = 3;
 /** The Home view can still be connecting after navigating to it, so the reset is sent again. */
 const RESET_RETRY_DELAYS_MS = [150, 450];
 
@@ -158,6 +167,9 @@ export class DwainsWallTablet extends LitElement {
   private _returningHome = false;
   private _consumingUrl = false;
   private _weatherState?: HassEntity;
+  /** The states the visible screensaver shows besides the weather. */
+  private _shownStates: unknown[] = [];
+  private readonly _wakeLock = new ScreenWakeLock();
   /** Changes whenever the photos are stopped; running photo work then gives up. */
   private _photoRun = 0;
   private _photoTimer?: number;
@@ -185,7 +197,7 @@ export class DwainsWallTablet extends LitElement {
     if (old?.locale !== hass.locale || old?.language !== hass.language) {
       this._updateClock();
     }
-    if (this._resolveWeather() !== this._weatherState) this.requestUpdate();
+    if (this._resolveWeather() !== this._weatherState || this._shownStatesChanged()) this.requestUpdate();
   }
 
   get hass(): HomeAssistant | undefined {
@@ -211,6 +223,9 @@ export class DwainsWallTablet extends LitElement {
     window.addEventListener(WALL_TABLET_OPEN_MENU_EVENT, this._handleOpenMenu);
     window.addEventListener(WALL_TABLET_PREVIEW_EVENT, this._handlePreview);
     window.addEventListener('storage', this._handleStorage);
+    window.addEventListener(AGENDA_CHANGED_EVENT, this._handleAgendaChanged);
+    window.addEventListener(DOORBELL_OPENED_EVENT, this._handleDoorbell);
+    window.addEventListener(DOORBELL_CLOSED_EVENT, this._handleDoorbell);
     this._refresh();
   }
 
@@ -222,6 +237,9 @@ export class DwainsWallTablet extends LitElement {
     window.removeEventListener(WALL_TABLET_OPEN_MENU_EVENT, this._handleOpenMenu);
     window.removeEventListener(WALL_TABLET_PREVIEW_EVENT, this._handlePreview);
     window.removeEventListener('storage', this._handleStorage);
+    window.removeEventListener(AGENDA_CHANGED_EVENT, this._handleAgendaChanged);
+    window.removeEventListener(DOORBELL_OPENED_EVENT, this._handleDoorbell);
+    window.removeEventListener(DOORBELL_CLOSED_EVENT, this._handleDoorbell);
     this._stop();
   }
 
@@ -230,6 +248,19 @@ export class DwainsWallTablet extends LitElement {
     if (!this._onDashboard()) return;
     this._prefs = readWallTabletPrefs(this.dashSegment);
     this._showScreensaver(true);
+  };
+
+  private _handleAgendaChanged = (): void => {
+    if (this._screensaver) this.requestUpdate();
+  };
+
+  /** The doorbell rings: make room for its camera and start counting again. */
+  private _handleDoorbell = (): void => {
+    this._lastActivity = Date.now();
+    this._done.returnHome = false;
+    this._done.screensaver = false;
+    this._hideScreensaver();
+    if (this._active) this._checkIdle();
   };
 
   private _onDashboard(): boolean {
@@ -254,6 +285,8 @@ export class DwainsWallTablet extends LitElement {
     const prefsChanged = prefs !== this._prefs;
     this._prefs = prefs;
     const active = prefs.enabled && onDashboard;
+    if (active && prefs.keepAwake) this._wakeLock.on();
+    else this._wakeLock.off();
     if (active !== this._active) {
       if (active) this._start();
       else this._stop();
@@ -287,6 +320,7 @@ export class DwainsWallTablet extends LitElement {
   }
 
   private _stop(): void {
+    this._wakeLock.off();
     const wasActive = this._active;
     this._active = false;
     for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, this._handleActivity, PASSIVE_CAPTURE);
@@ -336,7 +370,8 @@ export class DwainsWallTablet extends LitElement {
   /** The single idle timer: run what is due and wait for the next action. */
   private _checkIdle = (): void => {
     this._clearIdleTimer();
-    if (!this._active) return;
+    // While the doorbell pop-up is open nothing happens; it starts the time again when it closes.
+    if (!this._active || isDoorbellOpen()) return;
     const plan = planIdleActions(Date.now() - this._lastActivity, this._prefs, this._done);
     if (plan.returnHome) {
       this._done.returnHome = true;
@@ -712,10 +747,119 @@ export class DwainsWallTablet extends LitElement {
     const hass = this._hass;
     if (!hass?.states || this._settings?.show_weather === false) return undefined;
     const chosenId = this._settings?.weather_entity_id;
+    const { hidesEntity } = viewerFilter(hass, this._settings);
     const chosen = chosenId ? hass.states[chosenId] : undefined;
-    if (chosen) return chosen;
+    if (chosen && !hidesEntity(chosen.entity_id)) return chosen;
     const registry = getEntityRegistry(hass);
-    return getDomainStates(hass.states, 'weather').find((state) => !registry[state.entity_id]?.hidden_by);
+    return getDomainStates(hass.states, 'weather').find((state) => !registry[state.entity_id]?.hidden_by && !hidesEntity(state.entity_id));
+  }
+
+  // ---- Screensaver agenda and temperatures -----------------------------------
+
+  private _screensaverCalendars(): string[] {
+    if (!this._prefs.screensaverEvents) return [];
+    const { hidesEntity } = viewerFilter(this._hass, this._settings);
+    return chosenCalendars(this._settings, this._hass?.states).filter(id => !hidesEntity(id));
+  }
+
+  private _screensaverLists(): string[] {
+    const hass = this._hass;
+    if (!this._prefs.screensaverTodos || !hass?.states) return [];
+    const registry = getEntityRegistry(hass);
+    const { hidesEntity } = viewerFilter(hass, this._settings);
+    return getDomainStates(hass.states, 'todo')
+      .map(list => list.entity_id)
+      .filter(id => !registry[id]?.hidden_by && !hidesEntity(id))
+      .sort();
+  }
+
+  /** The chosen rooms with the temperature sensor of the room in Home Assistant. */
+  private _screensaverRooms(): Array<{ name: string; entityId: string; state: HassEntity }> {
+    const hass = this._hass;
+    if (!hass?.states) return [];
+    const rooms: Array<{ name: string; entityId: string; state: HassEntity }> = [];
+    const { hidesArea, hidesEntity } = viewerFilter(hass, this._settings);
+    for (const areaId of this._prefs.screensaverAreas) {
+      if (hidesArea(areaId)) continue;
+      const area = hass.areas?.[areaId] as { name?: string; temperature_entity_id?: string | null } | undefined;
+      const entityId = area?.temperature_entity_id;
+      const state = entityId ? hass.states[entityId] : undefined;
+      if (!area || !entityId || !state || hidesEntity(entityId) || state.state === 'unavailable' || state.state === 'unknown') continue;
+      rooms.push({ name: area.name || areaId, entityId, state });
+    }
+    return rooms;
+  }
+
+  private _shownStateList(): unknown[] {
+    return this._screensaverRooms().map(room => room.state);
+  }
+
+  private _shownStatesChanged(): boolean {
+    if (!this._prefs.screensaverAreas.length) return false;
+    const states = this._shownStateList();
+    return states.length !== this._shownStates.length || states.some((state, index) => state !== this._shownStates[index]);
+  }
+
+  private _showsScreensaverInfo(): boolean {
+    const prefs = this._prefs;
+    return prefs.screensaverEvents || prefs.screensaverTodos || prefs.screensaverAreas.length > 0;
+  }
+
+  private _renderScreensaverInfo() {
+    const hass = this._hass;
+    if (!hass) return nothing;
+    this._shownStates = this._shownStateList();
+    const rooms = this._screensaverRooms();
+    const calendars = this._screensaverCalendars();
+    const now = new Date();
+    const data = agendaData(hass, calendars, this._screensaverLists(), now);
+    const events = data && calendars.length ? upcomingOnDay(data.events, now, now).slice(0, SCREENSAVER_MAX_EVENTS) : [];
+    const todos = data ? dueTodos(data.todos, now).slice(0, SCREENSAVER_MAX_TODOS) : [];
+    if (!rooms.length && !events.length && !todos.length) return nothing;
+    return html`
+      ${rooms.length ? html`
+        <div class="ss-rooms">
+          ${rooms.map(room => html`
+            <span class="ss-room">
+              <strong>${formatEntityStateWithUnit(hass, room.state)}</strong>
+              <small>${room.name}</small>
+            </span>
+          `)}
+        </div>
+      ` : nothing}
+      ${events.length || todos.length ? html`
+        <div class="ss-agenda">
+          ${events.map(event => this._renderScreensaverEvent(event, calendars))}
+          ${todos.map(todo => this._renderScreensaverTodo(todo))}
+        </div>
+      ` : nothing}
+    `;
+  }
+
+  private _screensaverTime(date: Date): string {
+    return formatClock(date, this._clockSettings(), this._hass?.config?.time_zone).time;
+  }
+
+  private _renderScreensaverEvent(event: AgendaEvent, calendars: string[]) {
+    return html`
+      <div class="ss-line">
+        <span class="ss-mark" style=${`background:${calendarColor(event.calendar, calendars)}`}></span>
+        <span class="ss-line-title">${event.title || this._t('agenda.untitled')}</span>
+        <span class="ss-line-time">${event.allDay ? this._t('agenda.all_day') : this._screensaverTime(event.start)}</span>
+      </div>
+    `;
+  }
+
+  private _renderScreensaverTodo(todo: AgendaTodo) {
+    return html`
+      <div class="ss-line">
+        <span class="ss-mark ring"></span>
+        <span class="ss-line-title">${todo.title}</span>
+        <span class="ss-line-time">${todo.overdue
+          ? this._t('agenda.overdue')
+          : todo.hasTime ? this._screensaverTime(todo.due) : this._t('agenda.today')}</span>
+      </div>
+    `;
   }
 
   private _weatherTemperature(weather: HassEntity): string {
@@ -785,8 +929,10 @@ export class DwainsWallTablet extends LitElement {
   }
 
   private _renderMenu() {
-    const canOpenHaMenu = !restrictNonAdminHaSidebar(this._hass, this._settings);
-    const canOpenSettings = !restrictNonAdminDashboardSettings(this._hass, this._settings);
+    // A locked tablet stays as it is until the lock on Home is opened.
+    const locked = this._prefs.childLock && this._prefs.childLocked;
+    const canOpenHaMenu = !locked && !restrictNonAdminHaSidebar(this._hass, this._settings);
+    const canOpenSettings = !locked && !restrictNonAdminDashboardSettings(this._hass, this._settings);
     const peek = wallTabletHaMenuPeek();
     return html`
       <div class="menu-backdrop" @click=${this._handleBackdropClick}></div>
@@ -818,7 +964,9 @@ export class DwainsWallTablet extends LitElement {
           ${canOpenSettings
             ? this._renderMenuRow(mdiCogOutline, this._t('sidebar.dashboard_settings'), this._openSettings)
             : nothing}
-          ${this._renderMenuRow(mdiExitToApp, this._t('kiosk.menu_exit'), this._exitWallTablet, this._t('kiosk.menu_exit_description'))}
+          ${locked
+            ? html`<p class="menu-locked">${this._t('child_lock.menu_locked')}</p>`
+            : this._renderMenuRow(mdiExitToApp, this._t('kiosk.menu_exit'), this._exitWallTablet, this._t('kiosk.menu_exit_description'))}
         </div>
       </div>
     `;
@@ -841,6 +989,7 @@ export class DwainsWallTablet extends LitElement {
       photoLayout && this._photoShown ? 'has-photo' : '',
       photoLayout && prefs.photoFit === 'contain' ? 'fit-contain' : '',
       source.kind === 'image' ? 'is-still' : '',
+      (!photoLayout || showClock) && this._showsScreensaverInfo() ? 'has-info' : '',
     ].filter(Boolean).join(' ');
     const slideSeconds = prefs.slideSeconds + PHOTO_FADE_SECONDS;
     return html`
@@ -885,6 +1034,7 @@ export class DwainsWallTablet extends LitElement {
                 ${condition ? html`<span class="ss-condition">${condition}</span>` : nothing}
               </div>
             ` : nothing}
+            ${this._renderScreensaverInfo()}
           </div>
         ` : nothing}
       </div>
@@ -1012,6 +1162,14 @@ export class DwainsWallTablet extends LitElement {
       touch-action: manipulation;
     }
 
+    .menu-locked {
+      margin: 0;
+      padding: 8px 12px 14px;
+      color: var(--secondary-text-color, #727272);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
     .menu-row:hover,
     .menu-close:hover {
       background: color-mix(in srgb, var(--primary-text-color, #212121) 6%, transparent);
@@ -1072,6 +1230,11 @@ export class DwainsWallTablet extends LitElement {
 
     .screensaver::backdrop {
       background: transparent;
+    }
+
+    /* With more to read, the dashboard behind it has to be quieter. */
+    .screensaver.has-info:not(.photo-layout) {
+      background: rgba(0, 0, 0, max(var(--dd-wall-tablet-dim, 0.8), 0.93));
     }
 
     .screensaver[data-dim='95'] {
@@ -1161,6 +1324,13 @@ export class DwainsWallTablet extends LitElement {
         rgba(0, 0, 0, var(--dd-wall-tablet-photo-dim, 0.2));
     }
 
+    /* The agenda and rooms reach higher up the photo, along the side of the text. */
+    .has-info .ss-shade.with-clock {
+      background:
+        linear-gradient(90deg, rgba(0, 0, 0, 0.68) 0%, rgba(0, 0, 0, 0.56) min(46%, 420px), rgba(0, 0, 0, 0) min(92%, 840px)),
+        rgba(0, 0, 0, var(--dd-wall-tablet-photo-dim, 0.2));
+    }
+
     .ss-content.corner {
       position: absolute;
       left: clamp(28px, 4vw, 60px);
@@ -1222,6 +1392,106 @@ export class DwainsWallTablet extends LitElement {
 
     .ss-condition {
       opacity: 0.75;
+    }
+
+    /* ---- Screensaver rooms and agenda ---- */
+    .ss-rooms {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px clamp(18px, 3vw, 40px);
+      max-width: min(900px, calc(100vw - 48px));
+      margin-top: clamp(12px, 2.4vh, 26px);
+    }
+
+    .ss-room {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ss-room strong {
+      font-size: clamp(17px, 2.3vw, 25px);
+      font-weight: 500;
+    }
+
+    .ss-room small {
+      font-size: clamp(12px, 1.4vw, 15px);
+      opacity: 0.7;
+    }
+
+    .corner .ss-room small,
+    .corner .ss-line-time {
+      opacity: 0.88;
+    }
+
+    .ss-agenda {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      width: min(440px, calc(100vw - 64px));
+      margin-top: clamp(14px, 2.6vh, 28px);
+      font-size: clamp(15px, 1.8vw, 19px);
+      text-align: start;
+    }
+
+    .ss-line {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .ss-mark {
+      width: 4px;
+      height: 1.3em;
+      border-radius: 999px;
+      flex: 0 0 auto;
+    }
+
+    .ss-mark.ring {
+      width: 11px;
+      height: 11px;
+      margin-inline-start: -4px;
+      box-sizing: border-box;
+      border: 2px solid currentColor;
+      background: transparent;
+      opacity: 0.7;
+    }
+
+    .ss-line-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ss-line-time {
+      opacity: 0.75;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .corner .ss-rooms {
+      justify-content: flex-start;
+      max-width: min(620px, calc(100vw - 80px));
+    }
+
+    .corner .ss-room {
+      align-items: flex-start;
+    }
+
+    /* Low screens, such as a small tablet on its side: everything a bit smaller. */
+    @media (max-height: 560px) {
+      .ss-content:not(.corner) .ss-time {
+        font-size: clamp(54px, 22vh, 120px);
+      }
+
+      .ss-weather {
+        margin-top: 6px;
+      }
     }
 
     @keyframes dd-wall-tablet-fade-in {

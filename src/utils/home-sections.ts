@@ -3,6 +3,7 @@ import type { TranslationKey } from '../i18n';
 
 export const DEFAULT_HOME_SECTIONS_ORDER: HomeSectionKey[] = [
   'now_playing',
+  'today',
   'cameras',
   'areas',
   'devices',
@@ -24,6 +25,11 @@ export const HOME_SECTION_META: Record<HomeSectionKey, LocalizedMeta> = {
     labelKey: 'home_section.now_playing.label',
     icon: 'mdi:music-circle-outline',
     descriptionKey: 'home_section.now_playing.description',
+  },
+  today: {
+    labelKey: 'home_section.today.label',
+    icon: 'mdi:calendar-today',
+    descriptionKey: 'home_section.today.description',
   },
   summaries: {
     labelKey: 'home_section.summaries.label',

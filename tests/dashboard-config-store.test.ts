@@ -152,3 +152,12 @@ describe('updateStoredDashboardConfig', () => {
     await expect(next).resolves.toMatchObject({ ok: true });
   });
 });
+
+describe('a dashboard without a strategy', () => {
+  it('never gets one, so the views of the user stay', async () => {
+    const views = [{ title: 'Mine', cards: [] }];
+    const dashboard = storedDashboard({ views });
+    await expect(updateStoredDashboardStrategy(dashboard.hass, 'mine', strategy => ({ ...strategy, settings: { setup_done: true } }))).rejects.toThrow();
+    expect(dashboard.stored()).toEqual({ views });
+  });
+});

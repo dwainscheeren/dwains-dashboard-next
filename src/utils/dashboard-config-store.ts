@@ -50,6 +50,10 @@ export function updateStoredDashboardConfig(
  * Queues an update of the dashboard strategy options. `update` receives the
  * stored strategy (or `undefined` when the dashboard has none) and returns the
  * new strategy, or `null`/`undefined` to leave the stored config as it is.
+ *
+ * A dashboard without a strategy (cards placed by hand, or after "Take
+ * control") never gets one: Home Assistant would then show the strategy
+ * instead of the views of the user.
  */
 export function updateStoredDashboardStrategy(
   hass: ConfigCaller,
@@ -59,6 +63,7 @@ export function updateStoredDashboardStrategy(
   return updateStoredDashboardConfig(hass, urlPath, (config) => {
     const strategy = update(config?.strategy, config);
     if (!strategy) return null;
+    if (!config?.strategy) throw new Error('This dashboard does not use a dashboard strategy');
     return { ...config, strategy };
   });
 }

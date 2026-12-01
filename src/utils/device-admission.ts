@@ -5,7 +5,7 @@ import type {
   EntityConfig,
 } from '../types/strategy';
 import type { HomeAssistant } from '../types/home-assistant';
-import { getHiddenDeviceIdSet } from './entity-lookups';
+import { getHiddenAreaIdSet, getHiddenDeviceIdSet } from './entity-lookups';
 import { getEntityRegistry } from './entity-registry';
 
 export interface RecentDeviceSummary {
@@ -199,7 +199,7 @@ function timestampMs(value: string | null | undefined): number | null {
 
 function areaNameFor(config: DwainsDashboardConfig, areaId: string): string {
   if (!areaId) return '';
-  if ((config.areas_display?.hidden || []).includes(areaId)) return '';
+  if (getHiddenAreaIdSet(config).has(areaId)) return '';
   return config.areas?.find((area) => area.area_id === areaId)?.name || '';
 }
 

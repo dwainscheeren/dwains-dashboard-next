@@ -19,7 +19,7 @@ describe('normalizeHomeSectionsOrder', () => {
   });
 
   it('keeps a complete stored order', () => {
-    const order = ['favorites', 'scenes', 'now_playing', 'summaries', 'areas', 'cameras', 'devices', 'todos', 'custom_cards'];
+    const order = ['favorites', 'scenes', 'now_playing', 'today', 'summaries', 'areas', 'cameras', 'devices', 'todos', 'custom_cards'];
     expect(normalizeHomeSectionsOrder(order)).toEqual(order);
   });
 
@@ -30,9 +30,10 @@ describe('normalizeHomeSectionsOrder', () => {
 
   it('adds scenes to an order saved before scenes existed', () => {
     // A customised order from an older version keeps its own order. Now
-    // playing is new as well and its default place is first.
+    // playing and Today are new as well and their default place is at the top.
     expect(normalizeHomeSectionsOrder(['favorites', 'summaries', 'areas', 'cameras', 'devices', 'todos', 'custom_cards'])).toEqual([
       'now_playing',
+      'today',
       'favorites',
       'scenes',
       'summaries',
@@ -45,6 +46,7 @@ describe('normalizeHomeSectionsOrder', () => {
     // Summaries first: scenes is placed before the first later default section.
     expect(normalizeHomeSectionsOrder(['summaries', 'favorites', 'custom_cards', 'todos', 'devices', 'areas', 'cameras'])).toEqual([
       'now_playing',
+      'today',
       'scenes',
       'summaries',
       'favorites',
@@ -57,12 +59,13 @@ describe('normalizeHomeSectionsOrder', () => {
   });
 
   it('keeps a stored scenes position', () => {
-    expect(normalizeHomeSectionsOrder(['scenes', 'cameras', 'areas', 'devices', 'todos', 'custom_cards', 'favorites', 'summaries', 'now_playing'])[0]).toBe('scenes');
+    expect(normalizeHomeSectionsOrder(['scenes', 'cameras', 'areas', 'devices', 'todos', 'custom_cards', 'favorites', 'summaries', 'now_playing', 'today'])[0]).toBe('scenes');
   });
 
   it('drops unknown and duplicate sections', () => {
     expect(normalizeHomeSectionsOrder(['areas', 'weather', 'areas', 42, null, 'cameras'])).toEqual([
       'now_playing',
+      'today',
       'areas',
       'cameras',
       'devices',
@@ -78,6 +81,7 @@ describe('normalizeHomeSectionsOrder', () => {
     // An order saved before "todos" and "summaries" existed.
     expect(normalizeHomeSectionsOrder(['cameras', 'areas', 'devices', 'custom_cards', 'favorites'])).toEqual([
       'now_playing',
+      'today',
       'cameras',
       'areas',
       'devices',
@@ -99,12 +103,12 @@ describe('Now playing as a Home section', () => {
   it('is added first to an order saved before it existed', () => {
     const order = normalizeHomeSectionsOrder(['favorites', 'cameras', 'areas', 'devices', 'todos', 'custom_cards', 'scenes', 'summaries']);
     expect(order[0]).toBe('now_playing');
-    expect(order.slice(1)).toEqual(['favorites', 'cameras', 'areas', 'devices', 'todos', 'custom_cards', 'scenes', 'summaries']);
+    expect(order.slice(1)).toEqual(['today', 'favorites', 'cameras', 'areas', 'devices', 'todos', 'custom_cards', 'scenes', 'summaries']);
   });
 
   it('keeps a stored position', () => {
-    const order = normalizeHomeSectionsOrder(['cameras', 'areas', 'now_playing', 'devices']);
-    expect(order.indexOf('now_playing')).toBe(2);
+    const order = normalizeHomeSectionsOrder(['today', 'cameras', 'areas', 'now_playing', 'devices']);
+    expect(order.indexOf('now_playing')).toBe(3);
   });
 
   it('knows when the section was saved', () => {

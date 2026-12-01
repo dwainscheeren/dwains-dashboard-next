@@ -1227,10 +1227,13 @@ export const layoutCardStyles = css`
       min-width: 0;
     }
 
+    /* The name moves below the greeting instead of under the buttons. */
     .welcome-text {
       display: flex;
+      flex-wrap: wrap;
       align-items: baseline;
-      gap: 4px;
+      gap: 0 4px;
+      line-height: 1.15;
     }
 
     .welcome-greeting {
@@ -1243,6 +1246,10 @@ export const layoutCardStyles = css`
       font-size: 28px;
       font-weight: 750;
       color: var(--primary-text-color);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .welcome-title {
@@ -1338,6 +1345,57 @@ export const layoutCardStyles = css`
       opacity: 0.8;
       color: var(--secondary-text-color);
       font-weight: 650;
+    }
+
+    /* A narrow column, for example a tablet next to the sidebars: everything
+       a bit smaller, so the greeting keeps room beside the buttons. */
+    @media (min-width: 769px) {
+      .home-welcome {
+        container: dd-welcome / inline-size;
+      }
+
+      @container dd-welcome (max-width: 560px) {
+        .welcome-content {
+          padding: 16px 18px;
+        }
+
+        .welcome-header {
+          gap: 12px;
+        }
+
+        .welcome-user {
+          gap: 10px;
+        }
+
+        .welcome-avatar {
+          width: 44px;
+          height: 44px;
+        }
+
+        .welcome-greeting {
+          font-size: 16px;
+        }
+
+        .welcome-name {
+          font-size: 21px;
+        }
+
+        .welcome-actions {
+          gap: 4px;
+        }
+
+        .welcome-time-section {
+          min-width: 0;
+        }
+
+        .welcome-time {
+          font-size: 26px;
+        }
+
+        .welcome-date {
+          font-size: 12px;
+        }
+      }
     }
 
     .welcome-subheader {
@@ -3583,6 +3641,7 @@ export const layoutCardStyles = css`
       flex: 0 0 260px;
       min-width: 0;
       scroll-snap-align: start;
+      position: relative;
     }
 
     .mobile-entity-replacement-card dwains-dashboard-next-card-host {
@@ -5249,6 +5308,11 @@ export const layoutCardStyles = css`
     .favorite-tile-wrapper {
       width: 100%;
       min-height: 60px;
+    }
+
+    .favorite-tile-cell {
+      position: relative;
+      min-width: 0;
     }
 
     .favorite-tile {

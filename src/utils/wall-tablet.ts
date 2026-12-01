@@ -64,6 +64,18 @@ export interface WallTabletPrefs {
   photoDimLevel: number;
   /** Show the clock, date and weather on the photos. */
   photoClock: boolean;
+  /** Keep the screen of this device on while the wall tablet mode is on. */
+  keepAwake: boolean;
+  /** Show the events of today under the clock of the screensaver. */
+  screensaverEvents: boolean;
+  /** Show the to-do items that are due. */
+  screensaverTodos: boolean;
+  /** Areas whose temperature shows on the screensaver. */
+  screensaverAreas: string[];
+  /** This device has a child lock. */
+  childLock: boolean;
+  /** The child lock of this device is closed. */
+  childLocked: boolean;
 }
 
 export const DEFAULT_WALL_TABLET_PREFS: Readonly<WallTabletPrefs> = Object.freeze({
@@ -81,10 +93,18 @@ export const DEFAULT_WALL_TABLET_PREFS: Readonly<WallTabletPrefs> = Object.freez
   photoFit: 'cover',
   photoDimLevel: 20,
   photoClock: true,
+  keepAwake: false,
+  screensaverEvents: false,
+  screensaverTodos: false,
+  screensaverAreas: [],
+  childLock: false,
+  childLocked: false,
 });
 
 const MAX_LINK_LENGTH = 2000;
 const MAX_NAME_LENGTH = 200;
+/** More temperatures than this do not fit below the clock. */
+export const MAX_SCREENSAVER_AREAS = 8;
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -123,6 +143,12 @@ function pickName<T extends string>(value: unknown, options: readonly T[], fallb
 
 function pickText(value: unknown, maxLength: number): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+}
+
+function pickIds(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids = value.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= MAX_NAME_LENGTH);
+  return [...new Set(ids)].slice(0, max);
 }
 
 export function isMediaSourceId(value: unknown): value is string {
@@ -165,6 +191,12 @@ export function normalizeWallTabletPrefs(value: unknown): WallTabletPrefs {
     photoFit: pickName(record.photoFit, WALL_TABLET_PHOTO_FITS, defaults.photoFit),
     photoDimLevel: pickOption(record.photoDimLevel, WALL_TABLET_PHOTO_DIM_OPTIONS, defaults.photoDimLevel),
     photoClock: record.photoClock !== false,
+    keepAwake: record.keepAwake === true,
+    screensaverEvents: record.screensaverEvents === true,
+    screensaverTodos: record.screensaverTodos === true,
+    screensaverAreas: pickIds(record.screensaverAreas, MAX_SCREENSAVER_AREAS),
+    childLock: record.childLock === true,
+    childLocked: record.childLock === true && record.childLocked === true,
   };
 }
 

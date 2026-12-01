@@ -15,6 +15,12 @@ export interface HomeAssistant {
   callService: (domain: string, service: string, serviceData?: any) => Promise<void>;
   formatEntityState: (stateObj: HassEntity) => string;
   formatEntityAttributeValue: (stateObj: HassEntity, attribute: string) => string;
+  /** The websocket connection; it stays the same object while it reconnects. */
+  connection?: {
+    subscribeMessage: <T>(callback: (message: T) => void, message: object) => Promise<() => Promise<void> | void>;
+  };
+  /** Calls the REST API of Home Assistant. */
+  callApi?: <T>(method: 'GET' | 'POST' | 'DELETE', path: string, parameters?: object) => Promise<T>;
 }
 
 export interface FrontendLocaleData {

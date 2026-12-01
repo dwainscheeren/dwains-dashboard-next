@@ -76,6 +76,12 @@ describe('wall tablet preferences', () => {
       photoFit: 'cover',
       photoDimLevel: 20,
       photoClock: true,
+      keepAwake: false,
+      screensaverEvents: false,
+      screensaverTodos: false,
+      screensaverAreas: [],
+      childLock: false,
+      childLocked: false,
     });
   });
 

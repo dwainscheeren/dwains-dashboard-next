@@ -38,10 +38,49 @@ export interface LovelaceCardConfig {
   [key: string]: any;
 }
 
-export type HomeSectionKey = 'now_playing' | 'summaries' | 'cameras' | 'areas' | 'devices' | 'todos' | 'custom_cards' | 'favorites' | 'scenes';
+export type HomeSectionKey = 'now_playing' | 'today' | 'summaries' | 'cameras' | 'areas' | 'devices' | 'todos' | 'custom_cards' | 'favorites' | 'scenes';
 export type HomeInformationCardKey = 'people' | 'climate' | 'outdoor_climate' | 'power' | 'device_groups';
 export type MasterActionConfirmationDomain = 'light' | 'switch' | 'fan' | 'cover' | 'lock';
 export type MasterActionConfirmationSettings = Partial<Record<MasterActionConfirmationDomain, boolean>>;
+
+/** How strongly a tile shows that its entity is on. */
+export type TileActiveStyle = 'subtle' | 'tinted' | 'bold';
+
+/** A doorbell that shows its camera when it rings. */
+export interface DoorbellConfig {
+  id: string;
+  /** The doorbell: an event entity, or a binary sensor or button that changes when it rings. */
+  trigger: string;
+  camera: string;
+  name?: string;
+}
+
+/** Which devices show the doorbell pop-up. */
+export type DoorbellDevices = 'all' | 'wall_tablets';
+
+export type NoticeCondition = 'active' | 'state' | 'not_state' | 'above' | 'below';
+export type NoticeTapAction = 'details' | 'dismiss';
+
+/** A notice in the Home header, shown only while its condition is met. */
+export interface NoticeConfig {
+  id: string;
+  entity: string;
+  condition: NoticeCondition;
+  /** The state or number the condition compares with. */
+  value?: string;
+  /** Text instead of the entity name. */
+  text?: string;
+  icon?: string;
+  tap?: NoticeTapAction;
+}
+
+/** User ids that may see a room or entity; not listed means everyone. */
+export interface ViewerAccess {
+  areas?: Record<string, string[]>;
+  entities?: Record<string, string[]>;
+}
+
+export type HolidayKey = 'christmas' | 'new_year';
 
 export interface DwainsDashboardSettings {
   theme?: string;
@@ -111,6 +150,34 @@ export interface DwainsDashboardSettings {
    * while `show_area_now_playing` is not set.
    */
   now_playing_bar?: 'off' | 'home' | 'all';
+  /** How clearly tiles light up while their entity is on. Default `tinted`. */
+  tile_active_style?: TileActiveStyle;
+  /** Doorbells with a camera pop-up. */
+  doorbells?: DoorbellConfig[];
+  /** Default `all`. */
+  doorbell_devices?: DoorbellDevices;
+  /** Seconds the pop-up stays open. Default 30. */
+  doorbell_seconds?: number;
+  /** Calendars of the Today section, the calendar popup and the screensaver. */
+  calendars?: string[];
+  /** To-do items that are due, next to the events in the Today section. Default on. */
+  today_todos?: boolean;
+  /** Notices in the Home header. */
+  notices?: NoticeConfig[];
+  /** Entities that ask for a second tap before they are controlled. */
+  confirm_entities?: string[];
+  /** Entities that can not be controlled while the child lock of a device is on. */
+  child_lock_entities?: string[];
+  /** Who can see a room or entity. Decides what is shown, it is not a Home Assistant permission. */
+  viewer_access?: ViewerAccess;
+  /** Entities left out of the status cards, badges and alerts. They stay in their room. */
+  status_excluded_entities?: string[];
+  /** Decorations on special dates. Default none. */
+  holidays?: HolidayKey[];
+  /** Show the last 24 hours as a line on the tiles of numeric sensors. Default off. */
+  sensor_graphs?: boolean;
+  /** Set when the first-run setup was finished or skipped. */
+  setup_done?: boolean;
 }
 
 // New interfaces for areas configuration like Home Assistant
@@ -242,6 +309,8 @@ export interface DwainsDashboardConfig {
   pages?: BlueprintPage[];
   // Replace-card blueprints voor standaard entity-kaarten in area/devices views.
   blueprint_replacements?: BlueprintReplacements;
+  /** What the current user may not see. Worked out for every user, never stored. */
+  viewer?: { hidden_areas: string[]; hidden_entities: string[] };
   // Device visibility and first-seen tracking for DD.
   device_admission?: DeviceAdmission;
 }

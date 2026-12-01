@@ -4,6 +4,7 @@ import { ddLocalize } from './localize';
 import {
   getEntityConfigMap,
   getHiddenPersonIdSet,
+  getStatusExcludedEntityIdSet,
   resolveStatusEntityAreaId,
 } from './entity-lookups';
 import { isEntityVisibleInArea } from './entity-visibility';
@@ -138,6 +139,9 @@ function statusVisibilityCache(hass: HomeAssistant, config: object): Map<string,
 }
 
 function isStatusEntityVisible(hass: HomeAssistant, config: any, entityId: string): boolean {
+  // Left out of the status cards on purpose, like a sliding door that is open all day.
+  if (getStatusExcludedEntityIdSet(config).has(entityId)) return false;
+
   // Same rules as the room pages: hidden, disabled, config and diagnostic
   // entities, hidden devices, hidden areas and entities hidden in an area are
   // left out, and so are entities without a (known) area.

@@ -10,6 +10,18 @@ Dwains Dashboard Next uses your Home Assistant setup as the source. The better y
 4. Hide or disable entities you do not want to use.
 5. Add useful favorites in Home Assistant.
 
+## First Setup
+
+A new dashboard starts with a few questions for users who can edit it. It takes about a minute and you can skip it:
+
+1. Which rooms to show
+2. The weather, alarm and calendars on Home
+3. Your favorites
+4. How tiles light up, and what a tap does
+5. Whether this device is a wall tablet
+
+Nothing changes in Home Assistant and everything can be changed later. A dashboard where something was changed or saved before does not get these questions, and neither does a dashboard in YAML or a dashboard you built by hand with the Dwains Dashboard card. Start them again in **Dashboard settings > Dashboard**.
+
 ## First Dashboard Check
 
 After creating the dashboard:

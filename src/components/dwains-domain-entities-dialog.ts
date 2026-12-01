@@ -21,12 +21,17 @@ import { getEntityRegistry } from '../utils/entity-registry';
 import { isEntityActionAvailable } from '../utils/entity-availability';
 import { coverSupportsCommand, DeviceCommands, isDeviceCommand, type DeviceCommand } from '../utils/device-commands';
 import { closeDialogThenNavigate } from '../utils/dialog-history';
-import { getAreaConfigMap, getEntityConfigMap, resolveStatusEntityAreaId } from '../utils/entity-lookups';
+import { getAreaConfigMap, getEntityConfigMap, resolveStatusEntityAreaId, visibleAreasDisplay } from '../utils/entity-lookups';
 import { getDomainStates } from '../utils/state-index';
 import { sortAreas } from '../utils/area-entities';
 import { masterActionConfirmationEnabled } from '../utils/master-action-confirmations';
 import { tileTapToggles } from '../utils/tile-tap';
 import { tileTap } from '../utils/tile-tap-directive';
+import { tileActiveClass, tileLightsUp } from '../utils/tile-style';
+import { ENTITY_GUARD_CHANGED_EVENT, confirmGate, entityGuard, groupNeedsConfirmation, unlockedEntityIds } from '../utils/entity-guard';
+import { CHILD_LOCK_CHANGED_EVENT, isChildLocked } from '../utils/child-lock';
+import { dashboardSegmentFromPath } from '../utils/wall-tablet';
+import { tileActiveStyles } from './styles/tile-active-styles';
 import {
   TOGGLE_DOMAINS,
   countActiveEntities,
@@ -128,7 +133,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
     return ddLocalizePlural(this.hass, key, count);
   }
 
-  static override styles = [dialogSheetStyles, tileSurfaceStyles, css`
+  static override styles = [dialogSheetStyles, tileSurfaceStyles, tileActiveStyles, css`
     .area-section {
       margin-bottom: 18px;
       background: color-mix(in srgb, var(--card-background-color) 98%, #ffffff);
@@ -606,11 +611,15 @@ export class DwainsDomainEntitiesDialog extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleGuardChanged);
+    window.addEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleGuardChanged);
     this._sheetDrag.attach();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleGuardChanged);
+    window.removeEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleGuardChanged);
     this._sheetDrag.detach();
     if (this._optimisticCleanupTimer !== undefined) {
       window.clearTimeout(this._optimisticCleanupTimer);
@@ -852,7 +861,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
           ` : nothing}
         </ha-dialog-header>
 
-        <div class="content ${homeInformation ? 'home-information' : ''}">
+        <div class="content ${tileActiveClass(this._params.config?.settings)} ${homeInformation ? 'home-information' : ''}">
           ${this._loading
             ? html`<div class="loading">${this._t('common.loading')}</div>`
             : this._renderContent()
@@ -928,7 +937,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
   ): RoomGroup[] => {
     const groups = Object.entries(grouped).map(([areaId, group]) => ({ areaId, ...group }));
     if (!config || groups.length < 2) return groups;
-    const areaOrder = sortAreas(config.areas || [], config.areas_display, locale).map(area => area.area_id as string);
+    const areaOrder = sortAreas(config.areas || [], visibleAreasDisplay(config), locale).map(area => area.area_id as string);
     return orderRoomGroups(groups, areaOrder, locale);
   });
 
@@ -1076,7 +1085,8 @@ export class DwainsDomainEntitiesDialog extends LitElement {
   private async _runRoomAction(group: RoomGroup, entityIds: string[], action: BulkDomainAction, label: string): Promise<void> {
     if (!entityIds.length) return;
     const domain = this._params?.domain || '';
-    const confirmationEnabled = masterActionConfirmationEnabled(this._params?.config?.settings, domain);
+    const confirmationEnabled = masterActionConfirmationEnabled(this._params?.config?.settings, domain) ||
+      groupNeedsConfirmation(this._params?.config?.settings, entityIds, this.hass?.states);
 
     if (roomActionNeedsConfirmation(action, confirmationEnabled)) {
       const confirmed = await showConfirmDialog(this, {
@@ -1304,7 +1314,10 @@ export class DwainsDomainEntitiesDialog extends LitElement {
       active ? 'is-active' : 'is-off',
       unavailable ? 'is-unavailable' : '',
       tapToggles ? 'tap-toggles' : '',
+      tileLightsUp(domain) ? 'lights-up' : '',
+      ...this._guardClasses(entity.entity_id),
     ].join(' ');
+    const shownStatus = confirmGate.isArmed(entity.entity_id) ? this._t('guard.tap_again') : statusText;
 
     if (layout === 'row') {
       // Rooms are already grouped, so the row only names what a sensor measures.
@@ -1320,7 +1333,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
           <div class="domain-entity-copy" aria-hidden="true">
             ${fallbackMeta ? html`<div class="domain-entity-meta">${fallbackMeta}</div>` : nothing}
             <div class="domain-entity-name">${name}</div>
-            <div class="domain-entity-status">${statusText}</div>
+            <div class="domain-entity-status">${shownStatus}</div>
           </div>
           ${quickActions}
         </article>
@@ -1342,7 +1355,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
         <div class="domain-entity-copy" aria-hidden="true">
           <div class="domain-entity-meta">${fallbackMeta || areaName || this._t('dialog.no_area')}</div>
           <div class="domain-entity-name">${name}</div>
-          <div class="domain-entity-status">${statusText}</div>
+          <div class="domain-entity-status">${shownStatus}</div>
         </div>
       </article>
     `;
@@ -1480,7 +1493,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
   }
 
   private async _executeBulkAction(entityIds: string[], action: BulkDomainAction): Promise<void> {
-    entityIds = this._eligibleActionIds(entityIds, action);
+    entityIds = unlockedEntityIds(this._params?.config?.settings, this._eligibleActionIds(entityIds, action), this._childLocked(), this.hass?.states);
     if (!entityIds.length) return;
     const domain = this._params?.domain || '';
     const optimisticState = action === 'turn_on' ? 'on' : action === 'turn_off' ? 'off' : undefined;
@@ -1506,6 +1519,31 @@ export class DwainsDomainEntitiesDialog extends LitElement {
    * Tap and hold of an entity card. With "tap turns on or off" a tap toggles
    * the entity and holding opens the details; otherwise a tap opens the details.
    */
+  private _childLocked(): boolean {
+    return isChildLocked(dashboardSegmentFromPath(window.location.pathname));
+  }
+
+  private _guardClasses(entityId: string): string[] {
+    const guard = entityGuard(this._params?.config?.settings, entityId, this._childLocked(), this.hass?.states);
+    if (guard === 'none') return [];
+    return [`guard-${guard}`, ...(confirmGate.isArmed(entityId) ? ['guard-armed'] : [])];
+  }
+
+  /** See the same method of the layout card. */
+  private _mayControl(entityId: string, action: string): boolean {
+    const guard = entityGuard(this._params?.config?.settings, entityId, this._childLocked(), this.hass?.states);
+    if (guard === 'none') return true;
+    if (guard === 'locked') {
+      this._showToast(this._t('child_lock.blocked'));
+      return false;
+    }
+    return confirmGate.request(entityId, action);
+  }
+
+  private _handleGuardChanged = (): void => {
+    this.requestUpdate();
+  };
+
   private _tileTapOptions(entityId: string, tapToggles: boolean) {
     const showMoreInfo = () => this._showMoreInfo(entityId);
     if (!tapToggles) return { tap: showMoreInfo };
@@ -1521,11 +1559,13 @@ export class DwainsDomainEntitiesDialog extends LitElement {
       this._showMoreInfo(entityId);
       return;
     }
+    if (!this._mayControl(entityId, 'toggle')) return;
     await this._toggleEntity(state, entityId.split('.')[0] || '');
   }
 
   private async _handleEntityToggle(event: Event, state: any, domain: string): Promise<void> {
     event.stopPropagation();
+    if (!this._mayControl(state?.entity_id, 'toggle')) return;
     await this._toggleEntity(state, domain);
   }
 
@@ -1551,6 +1591,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
   }
 
   private async _sendDeviceCommand(entityId: string, command: DeviceCommand): Promise<void> {
+    if (command !== 'stop_cover' && !this._mayControl(entityId, command)) return;
     try {
       if (await this._deviceCommands.send(this.hass, command, [entityId])) {
         this._showToast(this._t('action.command_sent'));
@@ -1572,6 +1613,10 @@ export class DwainsDomainEntitiesDialog extends LitElement {
   }
 
   private _showMoreInfo(entityId: string): void {
+    if (entityGuard(this._params?.config?.settings, entityId, this._childLocked(), this.hass?.states) === 'locked') {
+      this._showToast(this._t('child_lock.blocked'));
+      return;
+    }
     const homeAssistant = document.querySelector('home-assistant');
     if (homeAssistant) {
       fireEvent(homeAssistant, 'hass-more-info', { entityId });

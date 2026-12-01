@@ -7,6 +7,7 @@ import {
   getEntityConfigMap,
   getHiddenAreaIdSet,
   resolveStatusEntityAreaId,
+  isHiddenForViewer,
 } from './entity-lookups';
 import { getEntityRegistry } from './entity-registry';
 import { isRegistryEntryVisible } from './entity-visibility';
@@ -158,6 +159,7 @@ export function isNowPlayingPlayerVisible(
   entityId: string
 ): boolean {
   if (!isRegistryEntryVisible(getEntityRegistry(hass)[entityId])) return false;
+  if (isHiddenForViewer(hass, config, entityId)) return false;
   const entityConfig = getEntityConfigMap(config).get(entityId);
   if (isEntityFromHiddenDevice(hass, config || undefined, entityConfig || entityId)) return false;
   const areaId = resolveStatusEntityAreaId(hass, config, entityId, entityConfig);

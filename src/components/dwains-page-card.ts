@@ -6,6 +6,8 @@ import { localizeBlueprintConfig } from '../utils/blueprints';
 import { ddLang, ddLocalize } from '../utils/localize';
 import { restrictNonAdminDashboardSettings } from '../utils/security';
 import { updateStoredDashboardStrategy } from '../utils/dashboard-config-store';
+import { CHILD_LOCK_CHANGED_EVENT, isChildLocked } from '../utils/child-lock';
+import { dashboardSegmentFromPath } from '../utils/wall-tablet';
 import { showBlueprintDialog } from './utils/show-blueprint-dialog';
 import { ensureBottomNav } from './dwains-bottom-nav';
 import { fireEvent } from './utils/fire-event';
@@ -47,6 +49,20 @@ export class DwainsPageCard extends LitElement {
     if (this._hass) ensureBottomNav(this._hass, this._settings);
   }
 
+  override connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleChildLockChanged);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleChildLockChanged);
+  }
+
+  private _handleChildLockChanged = (): void => {
+    this.requestUpdate();
+  };
+
   getCardSize() {
     return 10;
   }
@@ -58,7 +74,8 @@ export class DwainsPageCard extends LitElement {
   private _localizedCard = memoizeOne((card: any, lang: string) => localizeBlueprintConfig(card, lang));
 
   private _canManageDashboard(): boolean {
-    return !restrictNonAdminDashboardSettings(this._hass, this._settings);
+    return !restrictNonAdminDashboardSettings(this._hass, this._settings) &&
+      !isChildLocked(dashboardSegmentFromPath(window.location.pathname));
   }
 
   // ---- Navigatie ------------------------------------------------------------
