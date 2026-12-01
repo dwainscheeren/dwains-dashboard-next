@@ -9,6 +9,7 @@ Dwains Dashboard Next follows the language selected in the Home Assistant user p
 ## Supported Languages
 
 - English (`en`)
+- Czech (`cs`)
 - Dutch (`nl`)
 - German (`de`)
 - French (`fr`)
