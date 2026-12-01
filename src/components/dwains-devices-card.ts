@@ -11,13 +11,25 @@ import { ddLocale, ddLocalize, ddLocalizePlural } from '../utils/localize';
 import { sortAreas } from '../utils/area-entities';
 import { isEntityActionAvailable, isHiddenAsUnavailable } from '../utils/entity-availability';
 import { DeviceCommands, isDeviceCommand } from '../utils/device-commands';
-import { getDevicesPageHiddenEntityIdSet, isConfigEntityInArea } from '../utils/entity-lookups';
+import {
+  getDevicesPageHiddenEntityIdSet,
+  getHiddenAreaIdSet,
+  getViewerHiddenEntityIdSet,
+  isConfigEntityInArea,
+  visibleAreasDisplay,
+  getHiddenPersonIdSet,
+  isHiddenForViewer,
+} from '../utils/entity-lookups';
+import { configForViewer } from '../utils/viewer-access';
 import { updateStoredDashboardStrategy } from '../utils/dashboard-config-store';
 import { isNonAdminUser } from '../utils/security';
 import { getAreaIcon, getDomainIcon, getDeviceClassIcon, getDomainColor } from '../utils/icons';
 import { getDomainName, getDeviceClassName } from '../utils/domain-names';
 import { findReplacementAssignment, resolveEntityCardConfig } from '../utils/blueprint-replacements';
 import { withTileTapActions } from '../utils/tile-tap';
+import { ENTITY_GUARD_CHANGED_EVENT, entityGuard, groupNeedsConfirmation, unlockedEntityIds } from '../utils/entity-guard';
+import { CHILD_LOCK_CHANGED_EVENT, isChildLocked } from '../utils/child-lock';
+import { dashboardSegmentFromPath } from '../utils/wall-tablet';
 import { registryEntityDisplayName } from '../utils/entity-names';
 import {
   NEW_DEVICE_WINDOW_HOURS,
@@ -37,6 +49,7 @@ import { syncHassDarkThemeAttribute } from '../utils/theme';
 import { formatValueWithUnit } from '../utils/unit-format';
 import { TRANSLATIONS_LOADED_EVENT } from '../i18n';
 import './utils/dd-card-host';
+import { cardGuardStyles, isCardGuarded, renderCardGuard } from './utils/card-guard';
 import { sharedHousePowerUsage } from './ui/dd-house-power-panel';
 import { getEntityRegistry } from '../utils/entity-registry';
 import { pageHeaderStyles } from './styles/page-header-styles';
@@ -135,6 +148,7 @@ export class DwainsDevicesCard extends LitElement {
   // i.p.v. een volledige re-render te forceren.
   set hass(hass: any) {
     this._hass = hass;
+    if (this._applyViewer()) this.requestUpdate();
     this._syncThemeAttribute();
     ensureBottomNav(hass, this.config?.settings);
     this._syncBottomNavDeviceContext();
@@ -145,6 +159,15 @@ export class DwainsDevicesCard extends LitElement {
   }
   get hass() {
     return this._hass;
+  }
+
+  /** Works out what this user may not see. True when that changed the config. */
+  private _applyViewer(): boolean {
+    if (!this.config || !this._hass) return false;
+    const config = configForViewer(this.config, this._hass.user?.id);
+    if (config === this.config) return false;
+    this.config = config;
+    return true;
   }
 
   setConfig(config: any) {
@@ -163,7 +186,8 @@ export class DwainsDevicesCard extends LitElement {
       blueprint_replacements: config.blueprint_replacements,
       device_admission: config.device_admission,
     };
-    if (this._hass) ensureBottomNav(this._hass, this.config.settings);
+    this._applyViewer();
+    if (this._hass) ensureBottomNav(this._hass, this.config!.settings);
 
     // Herstel evt. het device-type uit de URL (?dd_device=...).
     const urlDomain = this._getUrlDomain();
@@ -195,6 +219,8 @@ export class DwainsDevicesCard extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    window.addEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleGuardChanged);
+    window.addEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleGuardChanged);
     this._syncThemeAttribute(true);
     this._checkMobile();
     window.addEventListener(TRANSLATIONS_LOADED_EVENT, this._handleTranslationsLoaded);
@@ -216,6 +242,8 @@ export class DwainsDevicesCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    window.removeEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleGuardChanged);
+    window.removeEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleGuardChanged);
     window.removeEventListener(TRANSLATIONS_LOADED_EVENT, this._handleTranslationsLoaded);
     window.removeEventListener('resize', this._resizeHandler);
     window.removeEventListener('dwains-dashboard-next-toggle-devices-nav', this._handleDevicesNavToggle);
@@ -369,6 +397,12 @@ export class DwainsDevicesCard extends LitElement {
 
     filteredEntities = filterHiddenDeviceEntities(this._hass, this.config, filteredEntities);
 
+    // Entities the current user may not see.
+    const hiddenForViewer = getViewerHiddenEntityIdSet(this.config);
+    if (hiddenForViewer.size) {
+      filteredEntities = filteredEntities.filter((entity) => !hiddenForViewer.has(entity.entity_id));
+    }
+
     // Entities hidden for this page only in the Devices page settings.
     const hiddenOnDevicesPage = getDevicesPageHiddenEntityIdSet(this.config);
     if (hiddenOnDevicesPage.size) {
@@ -380,7 +414,7 @@ export class DwainsDevicesCard extends LitElement {
 
   private _getVisibleSortedAreas(): AreaConfig[] {
     if (!this.config?.areas) return [];
-    return sortAreas(this.config.areas, this.config.areas_display, ddLocale(this._hass));
+    return sortAreas(this.config.areas, visibleAreasDisplay(this.config), ddLocale(this._hass));
   }
 
   // Bouw Map<domain, Map<areaId, { area, entities }>> over alle zichtbare,
@@ -432,6 +466,7 @@ export class DwainsDevicesCard extends LitElement {
       const entityId = state?.entity_id;
       if (!entityId) return;
 
+      if (isHiddenForViewer(this._hass, this.config, entityId)) return;
       const registry = getEntityRegistry(this._hass)[entityId];
       // Diagnostic battery sensors do count here, hidden and disabled entities do not.
       if (registry?.hidden_by || registry?.hidden === true || registry?.disabled_by) return;
@@ -562,7 +597,7 @@ export class DwainsDevicesCard extends LitElement {
       device?.area_id ||
       hassDevice?.area_id;
 
-    if (!areaId || (this.config?.areas_display?.hidden || []).includes(areaId)) return undefined;
+    if (!areaId || getHiddenAreaIdSet(this.config).has(areaId)) return undefined;
 
     const area = areaId ? this.config?.areas?.find((item) => item.area_id === areaId) : undefined;
     if (area) return area;
@@ -624,7 +659,7 @@ export class DwainsDevicesCard extends LitElement {
   private _getVisiblePersonEntities(): EntityConfig[] {
     if (!this._hass || !this.config) return [];
 
-    const hiddenPersons = new Set(this.config.settings?.hidden_persons || []);
+    const hiddenPersons = getHiddenPersonIdSet(this.config);
     return Object.values(this._hass.states)
       .filter((entity: any) => {
         if (!entity.entity_id?.startsWith(`${PERSON_DOMAIN}.`)) return false;
@@ -1303,7 +1338,8 @@ export class DwainsDevicesCard extends LitElement {
     label: string
   ): Promise<void> {
     if (!entityIds.length) return;
-    const confirmationEnabled = masterActionConfirmationEnabled(this.config?.settings, domain);
+    const confirmationEnabled = masterActionConfirmationEnabled(this.config?.settings, domain) ||
+      groupNeedsConfirmation(this.config?.settings, entityIds, this._hass?.states);
     if (roomActionNeedsConfirmation(action, confirmationEnabled)) {
       const confirmed = await showConfirmDialog(this, {
         hass: this._hass,
@@ -1316,7 +1352,8 @@ export class DwainsDevicesCard extends LitElement {
     }
 
     try {
-      const reachableIds = entityIds.filter(entityId => isEntityActionAvailable(this._hass.states[entityId]));
+      const reachableIds = unlockedEntityIds(this.config?.settings, entityIds, this._childLocked(), this._hass?.states)
+        .filter(entityId => isEntityActionAvailable(this._hass.states[entityId]));
       if (isDeviceCommand(action)) {
         if (await this._deviceCommands.send(this._hass, action, reachableIds)) {
           fireEvent(this, 'hass-notification', { message: this._t('action.command_sent') });
@@ -1435,6 +1472,10 @@ export class DwainsDevicesCard extends LitElement {
   }
 
   private _showMoreInfo(entityId: string): void {
+    if (entityGuard(this.config?.settings, entityId, this._childLocked(), this._hass?.states) === 'locked') {
+      fireEvent(this, 'hass-notification', { message: this._t('child_lock.blocked') });
+      return;
+    }
     fireEvent(this, 'hass-more-info', { entityId });
   }
 
@@ -1458,12 +1499,22 @@ export class DwainsDevicesCard extends LitElement {
     return html`
       <div class="${this._entityWrapperClass(entity.entity_id)}">
         <dwains-dashboard-next-card-host
+          ?inert=${isCardGuarded(this._hass, this.config?.settings, entity.entity_id)}
           .hass=${this._hass}
           .config=${this._entityCardConfig(entity.entity_id, areaName)}
         ></dwains-dashboard-next-card-host>
+        ${renderCardGuard(this, this._hass, this.config?.settings, entity.entity_id)}
       </div>
     `;
   }
+
+  private _childLocked(): boolean {
+    return isChildLocked(dashboardSegmentFromPath(window.location.pathname));
+  }
+
+  private _handleGuardChanged = (): void => {
+    this.requestUpdate();
+  };
 
   private _entitiesGridClass(typeKey: string): string {
     return [
@@ -1609,7 +1660,7 @@ export class DwainsDevicesCard extends LitElement {
     }
   }
 
-  static override styles = [css`
+  static override styles = [cardGuardStyles, css`
     /* Fill the space below the Home Assistant toolbar, like the room pages.
        Only the sidebar and the content area scroll, so the page itself never
        gets a second scrollbar. */

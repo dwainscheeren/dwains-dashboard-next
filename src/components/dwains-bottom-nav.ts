@@ -28,6 +28,8 @@ import {
   wallTabletHaMenuPeek,
 } from '../utils/wall-tablet';
 import { ensureWallTablet } from './dwains-wall-tablet';
+import { ensureDoorbell } from './dwains-doorbell';
+import { ensureHoliday } from './dwains-holiday';
 
 interface NavItem {
   path: string;
@@ -1303,6 +1305,8 @@ export function ensureBottomNav(hass: any, settings?: DwainsDashboardSettings): 
   el.dashSegment = seg && seg !== 'lovelace' ? seg : 'lovelace';
   // Before the shell sync below, so a ?dd_kiosk parameter is applied first.
   ensureWallTablet(hass, settings, el.dashSegment);
+  ensureDoorbell(hass, settings, el.dashSegment);
+  ensureHoliday(hass, settings, el.dashSegment);
   el.dashboardSettings = settings;
   el.hass = hass;
 }

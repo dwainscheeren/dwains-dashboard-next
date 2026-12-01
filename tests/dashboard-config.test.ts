@@ -23,7 +23,7 @@ const editorConfig = () => ({
 describe('persistableConfig', () => {
   it('strips the live registry data', () => {
     const result = persistableConfig(editorConfig());
-    for (const key of ['areas', 'devices', 'entities', 'floors']) {
+    for (const key of ['areas', 'devices', 'entities', 'floors', 'viewer']) {
       expect(result).not.toHaveProperty(key);
     }
   });
@@ -53,7 +53,7 @@ describe('persistableConfig', () => {
     expect(persistableConfig(null)).toEqual({});
   });
 
-  it('only treats registry lists as live data', () => {
-    expect([...LIVE_DATA_KEYS]).toEqual(['areas', 'devices', 'entities', 'floors']);
+  it('only treats registry lists and the limits of the current user as live data', () => {
+    expect([...LIVE_DATA_KEYS]).toEqual(['areas', 'devices', 'entities', 'floors', 'viewer']);
   });
 });

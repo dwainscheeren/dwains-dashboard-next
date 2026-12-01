@@ -24,8 +24,8 @@ import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import memoizeOne from "memoize-one";
 import { customElement, property, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
-import type { HomeAssistant } from "../types/home-assistant";
-import type { AreaCustomCard, AreaEntityLayout, AreaSortMode, DeviceConfig, DwainsDashboardConfig, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, LovelaceCardConfig, MasterActionConfirmationDomain } from "../types/strategy";
+import type { HassEntity, HomeAssistant } from "../types/home-assistant";
+import type { AreaCustomCard, AreaEntityLayout, AreaSortMode, DeviceConfig, DwainsDashboardConfig, DwainsDashboardSettings, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, LovelaceCardConfig, MasterActionConfirmationDomain } from "../types/strategy";
 import { openReplacementManager } from "./dwains-replacement-manager-dialog";
 import {
   AREA_STRATEGY_GROUPS,
@@ -99,6 +99,18 @@ import { showConfirmDialog } from "./utils/confirm-dialog";
 import { getEntityRegistry, setFullEntityRegistry } from "../utils/entity-registry";
 import { dashboardSegmentFromPath, readWallTabletPrefs } from "../utils/wall-tablet";
 import "./dwains-wall-tablet-settings";
+import "./dwains-entity-list";
+import "./dwains-doorbell-settings";
+import "./dwains-notices-settings";
+import "./dwains-viewer-access-settings";
+import { previewHoliday } from "./dwains-holiday";
+import { chosenCalendars } from "../utils/agenda";
+import { normalizeDoorbells } from "../utils/doorbell";
+import { isControllableEntity, normalizeEntityIds } from "../utils/entity-guard";
+import { HOLIDAY_KEYS, normalizeHolidays } from "../utils/holidays";
+import { normalizeNotices } from "../utils/notices";
+import { TILE_ACTIVE_STYLES, tileActiveStyle } from "../utils/tile-style";
+import { limitedCount } from "../utils/viewer-access";
 
 // We'll create our own entity picker since ha-entity-picker is external
 type SettingsPageKey =
@@ -106,6 +118,8 @@ type SettingsPageKey =
   | "dashboard"
   | "home"
   | "header"
+  | "appearance"
+  | "doorbell"
   | "controls"
   | "devices"
   | "people"
@@ -349,7 +363,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
   private _settingsPage: SettingsPageKey = restoreSettingsPage();
 
   @state()
-  private _homeSettingsDetail: 'overview' | 'house_information' | 'climate' | 'outdoor_climate' | 'cameras' | 'custom_cards' | 'scenes' = 'overview';
+  private _homeSettingsDetail: 'overview' | 'house_information' | 'climate' | 'outdoor_climate' | 'cameras' | 'custom_cards' | 'scenes' | 'today' = 'overview';
 
   /** Page that opened the Favorites page with a "Manage favorites" link, for its back button. */
   @state()
@@ -672,7 +686,27 @@ export class DwainsDashboardStrategyEditor extends LitElement {
             : this._config.settings.show_alarm === false
               ? this._t('settings.alarm_hidden')
               : this._t('settings.alarm_selected'),
+          this._tp('notices.count', normalizeNotices(this._config?.settings?.notices).length),
         ],
+      },
+      {
+        page: "appearance",
+        group: "content",
+        icon: "mdi:palette-outline",
+        title: this._t('settings.appearance'),
+        description: this._t('settings.appearance_description'),
+        summary: [
+          this._t(`settings.tile_style_${tileActiveStyle(this._config?.settings)}`),
+          ...normalizeHolidays(this._config?.settings?.holidays).map(key => this._t(`holidays.${key}`)),
+        ],
+      },
+      {
+        page: "doorbell",
+        group: "behavior",
+        icon: "mdi:bell-ring-outline",
+        title: this._t('doorbell.title'),
+        description: this._t('doorbell.description'),
+        summary: [this._tp('doorbell.count', normalizeDoorbells(this._config?.settings?.doorbells).length)],
       },
       {
         page: "controls",
@@ -738,6 +772,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
           this._config?.settings?.restrict_non_admin_ha_sidebar || this._config?.settings?.restrict_non_admin_dashboard_settings
             ? this._t('settings.restrictions_enabled')
             : this._t('settings.default_access'),
+          limitedCount(this._config?.settings) ? this._tp('access.limited', limitedCount(this._config?.settings)) : '',
         ],
       },
       {
@@ -955,10 +990,26 @@ export class DwainsDashboardStrategyEditor extends LitElement {
           ${this._renderNotificationSettingsPanel()}
           ${this._renderWeatherSettingsPanel()}
           ${this._renderAlarmSettingsPanel()}
+          ${this._renderNoticesSettingsPanel()}
+          ${this._renderStatusExcludedSettingsPanel()}
         `;
+      case "appearance":
+        return this._renderAppearanceSettings();
+      case "doorbell":
+        return this._renderSettingsPanel(
+          "mdi:bell-ring-outline",
+          this._t('doorbell.title'),
+          this._t('doorbell.description'),
+          html`<dwains-dashboard-next-doorbell-settings
+            .hass=${this.hass}
+            .settings=${this._config?.settings || {}}
+            @dd-settings-patch=${this._handleSettingsPatch}
+          ></dwains-dashboard-next-doorbell-settings>`
+        );
       case "controls":
         return html`
           ${this._renderTileTapSettingsPanel()}
+          ${this._renderProtectedEntitiesPanels()}
           ${this._renderMasterActionConfirmationSettingsPanel()}
         `;
       case "devices":
@@ -972,7 +1023,10 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       case "replacements":
         return this._renderReplacementsSettingsPanel();
       case "permissions":
-        return this._renderPermissionsSettingsPanel();
+        return html`
+          ${this._renderPermissionsSettingsPanel()}
+          ${this._renderViewerAccessPanel()}
+        `;
       case "support":
         return this._renderSupportSection();
       case "wall_tablet":
@@ -980,7 +1034,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
           "mdi:tablet-dashboard",
           this._t('kiosk.title'),
           this._t('kiosk.panel_description'),
-          html`<dwains-dashboard-next-wall-tablet-settings .hass=${this.hass}></dwains-dashboard-next-wall-tablet-settings>`
+          html`<dwains-dashboard-next-wall-tablet-settings .hass=${this.hass} .settings=${this._config?.settings || {}}></dwains-dashboard-next-wall-tablet-settings>`
         );
       default:
         return nothing;
@@ -1058,6 +1112,226 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       `
     );
   }
+
+  // ---- Settings with a small component of their own ---------------------------
+
+  /** Apply changed settings; `undefined` removes a setting, so defaults are not stored. */
+  private _patchSettings(patch: Partial<DwainsDashboardSettings>): void {
+    if (!this._config) return;
+    const settings: Record<string, unknown> = { ...this._config.settings };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete settings[key];
+      else settings[key] = value;
+    }
+    this._fireConfigChanged({ ...this._config, settings: settings as DwainsDashboardSettings });
+  }
+
+  private _handleSettingsPatch = (event: CustomEvent<{ patch: Partial<DwainsDashboardSettings> }>): void => {
+    event.stopPropagation();
+    this._patchSettings(event.detail.patch);
+  };
+
+  private _renderEntityListSetting(
+    key: 'confirm_entities' | 'child_lock_entities' | 'status_excluded_entities' | 'calendars',
+    options: { filter: (state: HassEntity) => boolean; priority?: (state: HassEntity) => boolean; add: string; empty: string }
+  ) {
+    const value = normalizeEntityIds(this._config?.settings?.[key]);
+    return html`
+      <dwains-dashboard-next-entity-list
+        .hass=${this.hass}
+        .value=${value}
+        .entityFilter=${options.filter}
+        .priority=${options.priority}
+        .addLabel=${options.add}
+        .emptyText=${options.empty}
+        @dd-entities-changed=${(event: CustomEvent<{ value: string[] }>) => {
+          event.stopPropagation();
+          this._patchSettings({ [key]: event.detail.value.length ? event.detail.value : undefined });
+        }}
+      ></dwains-dashboard-next-entity-list>
+    `;
+  }
+
+  private _isControllable = (state: HassEntity): boolean => isControllableEntity(state.entity_id);
+  private _isCalendar = (state: HassEntity): boolean => state.entity_id.startsWith('calendar.');
+  private _isStatusEntity = (state: HassEntity): boolean =>
+    /^(binary_sensor|cover|lock|light|switch|fan|climate|media_player|vacuum)\./.test(state.entity_id);
+  private _isLikelyAlert = (state: HassEntity): boolean =>
+    state.entity_id.startsWith('binary_sensor.') || state.entity_id.startsWith('cover.');
+
+  private _renderProtectedEntitiesPanels() {
+    return html`
+      ${this._renderSettingsPanel(
+        "mdi:shield-lock-outline",
+        this._t('guard.confirm_title'),
+        this._t('guard.confirm_description'),
+        this._renderEntityListSetting('confirm_entities', {
+          filter: this._isControllable,
+          add: this._t('settings.add_entity'),
+          empty: this._t('guard.confirm_empty'),
+        })
+      )}
+      ${this._renderSettingsPanel(
+        "mdi:lock-outline",
+        this._t('child_lock.title'),
+        this._t('child_lock.entities_description'),
+        this._renderEntityListSetting('child_lock_entities', {
+          filter: this._isControllable,
+          add: this._t('settings.add_entity'),
+          empty: this._t('child_lock.entities_empty'),
+        })
+      )}
+    `;
+  }
+
+  private _renderNoticesSettingsPanel() {
+    return this._renderSettingsPanel(
+      "mdi:message-badge-outline",
+      this._t('notices.title'),
+      this._t('notices.description'),
+      html`<dwains-dashboard-next-notices-settings
+        .hass=${this.hass}
+        .settings=${this._config?.settings || {}}
+        @dd-settings-patch=${this._handleSettingsPatch}
+      ></dwains-dashboard-next-notices-settings>`
+    );
+  }
+
+  private _renderStatusExcludedSettingsPanel() {
+    return this._renderSettingsPanel(
+      "mdi:bell-off-outline",
+      this._t('settings.status_excluded'),
+      this._t('settings.status_excluded_description'),
+      this._renderEntityListSetting('status_excluded_entities', {
+        filter: this._isStatusEntity,
+        priority: this._isLikelyAlert,
+        add: this._t('settings.add_entity'),
+        empty: this._t('settings.status_excluded_empty'),
+      })
+    );
+  }
+
+  private _renderViewerAccessPanel() {
+    return this._renderSettingsPanel(
+      "mdi:eye-check-outline",
+      this._t('access.title'),
+      this._t('access.description'),
+      html`<dwains-dashboard-next-viewer-access-settings
+        .hass=${this.hass}
+        .settings=${this._config?.settings || {}}
+        .areas=${sortAreas(this._config?.areas || [], { ...this._config?.areas_display, hidden: [] }, ddLocale(this.hass))}
+        @dd-settings-patch=${this._handleSettingsPatch}
+      ></dwains-dashboard-next-viewer-access-settings>`
+    );
+  }
+
+  private _renderAppearanceSettings() {
+    const style = tileActiveStyle(this._config?.settings);
+    const holidays = normalizeHolidays(this._config?.settings?.holidays);
+    return html`
+      ${this._renderSettingsPanel(
+        "mdi:lightbulb-on-outline",
+        this._t('settings.tile_style'),
+        this._t('settings.tile_style_description'),
+        html`
+          <div class="tile-style-options" role="radiogroup" aria-label=${this._t('settings.tile_style')}>
+            ${TILE_ACTIVE_STYLES.map(option => html`
+              <button
+                type="button"
+                class="tile-style-option ${style === option ? 'selected' : ''}"
+                role="radio"
+                aria-checked=${style === option ? 'true' : 'false'}
+                @click=${() => this._patchSettings({ tile_active_style: option === 'tinted' ? undefined : option })}
+              >
+                <span class="tile-style-sample sample-${option}" aria-hidden="true">
+                  <span class="sample-tile is-on light"><i></i><b></b></span>
+                  <span class="sample-tile is-on cover"><i></i><b></b></span>
+                  <span class="sample-tile"><i></i><b></b></span>
+                </span>
+                <span class="tile-style-copy">
+                  <strong>${this._t(`settings.tile_style_${option}`)}</strong>
+                  <small>${this._t(`settings.tile_style_${option}_description`)}</small>
+                </span>
+              </button>
+            `)}
+          </div>
+        `
+      )}
+      ${this._renderSettingsPanel(
+        "mdi:chart-line-variant",
+        this._t('settings.sensor_tiles'),
+        '',
+        html`
+          <div class="dd-settings-list dd-settings-list-spaced">
+            ${this._renderToggleSetting(
+              'mdi:chart-line-variant',
+              this._t('settings.sensor_graphs'),
+              this._t('settings.sensor_graphs_description'),
+              this._config?.settings?.sensor_graphs === true,
+              (event: Event) => {
+                event.stopPropagation();
+                this._patchSettings({ sensor_graphs: (event.target as HTMLInputElement).checked ? true : undefined });
+              }
+            )}
+          </div>
+        `
+      )}
+      ${this._renderSettingsPanel(
+        "mdi:string-lights",
+        this._t('holidays.title'),
+        this._t('holidays.description'),
+        html`
+          <div class="dd-settings-list dd-settings-list-spaced">
+            ${HOLIDAY_KEYS.map(key => this._renderToggleSetting(
+              key === 'christmas' ? 'mdi:pine-tree' : 'mdi:party-popper',
+              this._t(`holidays.${key}`),
+              this._t(`holidays.${key}_description`),
+              holidays.includes(key),
+              (event: Event) => {
+                event.stopPropagation();
+                const on = (event.target as HTMLInputElement).checked;
+                const next = HOLIDAY_KEYS.filter(entry => (entry === key ? on : holidays.includes(entry)));
+                this._patchSettings({ holidays: next.length ? next : undefined });
+              },
+              html`
+                <button class="link holiday-preview" type="button"
+                  @click=${() => previewHoliday(key, dashboardSegmentFromPath(window.location.pathname))}
+                >${this._t('holidays.preview')}</button>
+              `
+            ))}
+          </div>
+        `
+      )}
+    `;
+  }
+
+  private _renderHomeTodaySettings() {
+    return html`
+      ${this._renderEntityListSetting('calendars', {
+        filter: this._isCalendar,
+        add: this._t('agenda.add_calendar'),
+        empty: this._t('agenda.calendars_empty'),
+      })}
+      <div class="dd-settings-list dd-settings-list-spaced today-settings-list">
+        ${this._renderToggleSetting(
+          'mdi:format-list-checks',
+          this._t('agenda.show_todos'),
+          this._t('agenda.show_todos_description'),
+          this._config?.settings?.today_todos !== false,
+          (event: Event) => {
+            event.stopPropagation();
+            this._patchSettings({ today_todos: (event.target as HTMLInputElement).checked ? undefined : false });
+          },
+          nothing,
+          !chosenCalendars(this._config?.settings, this.hass?.states).length
+        )}
+      </div>
+    `;
+  }
+
+  private _openSetup = (): void => {
+    window.dispatchEvent(new CustomEvent('dwains-dashboard-next-open-setup'));
+  };
 
   private _setTileTapAction(mode: TileTapAction): void {
     if (!this._config || tileTapAction(this._config.settings) === mode) return;
@@ -1173,6 +1447,13 @@ export class DwainsDashboardStrategyEditor extends LitElement {
             .value=${this._dashboardIcon}
             @value-changed=${this._onDashboardIconChanged}
           ></ha-icon-picker>
+          <div class="setup-again">
+            <span><strong>${this._t('setup.again')}</strong><small>${this._t('setup.again_description')}</small></span>
+            <button class="home-custom-card-add" type="button" @click=${this._openSetup}>
+              <ha-icon icon="mdi:home-heart"></ha-icon>
+              ${this._t('setup.start')}
+            </button>
+          </div>
         </div>
       `
     );
@@ -1183,6 +1464,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
     if (section === 'cameras') return 'cameras';
     if (section === 'custom_cards') return 'custom_cards';
     if (section === 'scenes') return 'scenes';
+    if (section === 'today') return 'today';
     return undefined;
   }
 
@@ -1248,6 +1530,16 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         this._t(meta.labelKey),
         this._t(meta.descriptionKey),
         this._renderHomeScenesSettings()
+      );
+    }
+
+    if (this._homeSettingsDetail === 'today') {
+      const meta = HOME_SECTION_META.today;
+      return this._renderSettingsPanel(
+        meta.icon,
+        this._t(meta.labelKey),
+        this._t(meta.descriptionKey),
+        this._renderHomeTodaySettings()
       );
     }
 
@@ -5467,6 +5759,156 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       :host {
         display: block;
         --dd-settings-content-width: 940px;
+      }
+
+      .tile-style-options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+      }
+
+      .tile-style-option {
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        border: 1px solid var(--divider-color);
+        border-radius: 14px;
+        background: var(--card-background-color);
+        color: var(--primary-text-color);
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
+
+      .tile-style-option.selected {
+        border-color: var(--primary-color);
+        box-shadow: inset 0 0 0 1px var(--primary-color);
+      }
+
+      .tile-style-option:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
+      }
+
+      .tile-style-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .tile-style-copy strong {
+        font-size: 14px;
+        font-weight: 600;
+      }
+
+      .tile-style-copy small {
+        color: var(--secondary-text-color);
+        font-size: 13px;
+        line-height: 1.4;
+      }
+
+      .tile-style-sample {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        padding: 12px;
+        border-radius: 10px;
+        background: var(--primary-background-color);
+      }
+
+      .sample-tile {
+        --sample: var(--secondary-text-color);
+        height: 64px;
+        padding: 9px;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        border-radius: 9px;
+        background: var(--card-background-color);
+      }
+
+      .sample-tile.light { --sample: #e1a129; }
+      .sample-tile.cover { --sample: #1494aa; }
+
+      .sample-tile i {
+        width: 18px;
+        height: 18px;
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--sample) 45%, transparent);
+      }
+
+      .sample-tile b {
+        width: 74%;
+        height: 6px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--primary-text-color) 24%, transparent);
+      }
+
+      .sample-tinted .is-on {
+        background: color-mix(in srgb, var(--sample) 15%, var(--card-background-color));
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sample) 30%, transparent);
+      }
+
+      .sample-tinted .is-on i {
+        background: var(--sample);
+      }
+
+      .sample-bold .is-on {
+        background: color-mix(in srgb, var(--sample) 60%, #ffffff);
+      }
+
+      .sample-bold .is-on i {
+        background: rgba(255, 255, 255, 0.75);
+      }
+
+      .sample-bold .is-on b {
+        background: rgba(20, 23, 29, 0.6);
+      }
+
+      .holiday-preview {
+        display: inline;
+        margin-inline-start: 6px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--primary-color);
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .today-settings-list {
+        margin-top: 16px;
+      }
+
+      .setup-again {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 18px;
+        padding-top: 18px;
+        border-top: 1px solid var(--divider-color);
+      }
+
+      .setup-again span {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        flex: 1 1 260px;
+      }
+
+      .setup-again strong {
+        font-size: 14px;
+        font-weight: 500;
+      }
+
+      .setup-again small {
+        color: var(--secondary-text-color);
+        font-size: 13px;
+        line-height: 1.4;
       }
 
       .editor-container {

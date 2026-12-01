@@ -47,6 +47,19 @@ Choose **Off**, 1, 2, 5, 10 or 30 minutes (5 minutes by default). After this lon
 
 Unsaved dashboard settings are never thrown away: while the settings page has unsaved changes, the tablet stays where it is. The same goes for an open card editor or blueprint dialog.
 
+## Keep the Screen On
+
+**Keep the screen on** stops the screen of this device from turning off while the dashboard is open. Browsers only allow this when Home Assistant is opened over `https`. Over `http` the switch can not be used and a note says why: use the kiosk browser or the Home Assistant app for this instead.
+
+## Child Lock
+
+**Child lock** shows a lock at the top of Home on this device. Hold it for 2 seconds to lock the device, and 2 seconds again to unlock it. While it is locked:
+
+- The entities you chose in **Dashboard settings > Controls & confirmations > Child lock** can not be controlled. A tap shows a message instead.
+- The dashboard settings, edit mode and the wall tablet menu can not be opened.
+
+The lock stays on when the page is reloaded. It keeps small hands away from the controls on this device. It is not a security measure: it does not stop someone who opens Home Assistant another way.
+
 ## Screensaver
 
 Choose **Off** (the default), 1, 2, 5, 10 or 30 minutes. After this long without input the screensaver shows. The first tap only wakes the screen and never presses the control below it. Moving the mouse does not wake it: tap, click, press a key or scroll.
@@ -68,6 +81,16 @@ A dimmed, full screen overlay shows:
 - the outside temperature and condition of the weather entity of the dashboard, when there is one.
 
 The clock moves to a new spot every minute to prevent burn-in. **Screensaver darkness** sets how dark the overlay is: 60, 80 (default) or 95 percent.
+
+### Agenda and rooms
+
+The screensaver can show more than the clock, both on the dimmed dashboard and on a photo:
+
+- **Events of today**: what is left of today in the calendars of [Today](home-page.html#today).
+- **To-do items that are due**: up to three.
+- **Room temperatures**: up to eight rooms that have a temperature sensor in Home Assistant.
+
+They respect [who can see what](user-permissions.html#who-can-see-what). When the doorbell rings, the screensaver steps aside for the [doorbell](dashboard-settings.html#doorbell).
 
 ### Image
 
@@ -105,6 +128,6 @@ With reduced motion turned on in the operating system, the screensaver shows wit
 
 ## Tips
 
-- Keep the screen awake and control its brightness with the kiosk browser or the Home Assistant app you use on the tablet.
+- Over `http`, keep the screen awake with the kiosk browser or the Home Assistant app you use on the tablet. They also control the brightness.
 - Large photos take longer to load on an older tablet. Photos of around the screen size of the tablet work best.
 - For a tablet that everyone in the house uses, combine wall tablet mode with the [user permissions](user-permissions.html) for non-admin users.

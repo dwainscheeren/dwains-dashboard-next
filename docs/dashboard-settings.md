@@ -8,14 +8,35 @@ Save applies the settings you edited. Other changes saved in the meantime are pr
 
 ## Dashboard
 
-Change the dashboard name and sidebar icon.
+Change the dashboard name and sidebar icon. **Start setup** goes through the questions of the [first setup](getting-started.html#first-setup) again; your other settings stay as they are.
+
+## Appearance
+
+- **Active tiles** decides how clearly a tile shows that something is on. It applies to the room pages, the favorites, the popups and the Devices page.
+  - **Subtle**: only the icon and the switch show it.
+  - **Tinted** (default): a light wash of the color of the device and a filled icon.
+  - **Bold**: the whole tile lights up.
+- **Graph on sensor tiles** (off by default) draws the last 24 hours of sensors with a number and a unit. Counters that only go up, such as an energy meter, have no graph. The readings come from the recorder of Home Assistant.
+- **Special dates** adds light decorations that come and go by themselves: Christmas (6 to 30 December) and New Year (31 December and 1 January). They are off by default, never block a tap and stand still when the device asks for reduced motion.
+
+## Doorbell
+
+Show the camera on top of everything when someone rings, also over the screensaver.
+
+- **Doorbell**: the event, binary sensor or button that changes when someone rings.
+- **Camera**: the camera to show.
+- **Show on**: all devices that have this dashboard open, or wall tablets only.
+- **Close after**: 15, 30 (default), 60 or 120 seconds. The pin in the pop-up keeps it open.
+
+Add a doorbell for every door. **Show the pop-up** tests it. The pop-up only appears while the dashboard is open, it is not a notification on your phone. What was already there when the page opened, or a press that Home Assistant repeats after a restart, does not open it.
 
 ## Home Page
 
 Configure:
 
 - Home section order
-- Visible home sections, including **Now playing**
+- Visible home sections, including **Now playing** and **Today**
+- The calendars and to-do items of [Today](home-page.html#today)
 - House information cards
 - Favorites behavior
 - Notifications visibility
@@ -35,6 +56,8 @@ Configure which status information appears in the header:
 - Notifications
 - Alarm entity
 - Home summary text
+- [Notices](home-page.html#notices) at the top of Home
+- **Not in the status**: entities that are left out of the status cards, badges and alerts
 
 If no alarm entity is selected, no alarm chip is shown. **Show the alarm chip on the home page** hides the chip without removing the selected alarm. Removing the alarm turns the switch off; picking an alarm again turns it back on.
 
@@ -53,7 +76,15 @@ This works on the room pages, the favorites on Home, the device popups and the D
 
 ### Master action confirmation
 
-Choose which area-wide master controls, such as all lights in a room, ask for confirmation before they change every matching entity. The controls of a single entity always work right away.
+Choose which area-wide master controls, such as all lights in a room, ask for confirmation before they change every matching entity. The controls of a single entity work right away, unless it is in **Ask first**.
+
+### Ask first
+
+Entities you add here need a second tap within 4 seconds, so a brush against the screen does nothing. This works for every way to control them in Dwains Dashboard: the tile, its buttons, the popups, the Now playing bar and the Devices page. On the Devices page, and on cards replaced by a blueprint, the first tap uncovers the card. The details of Home Assistant itself do not ask. A group action that includes one of these entities always asks for confirmation, also when the master action confirmation of that group is off. Groups and scenes that contain one of these entities ask too. Stopping a cover always works right away. Cards you added yourself, such as custom cards and your own pages, are not covered.
+
+### Child lock
+
+Choose which entities can not be controlled while the child lock of a device is on. The child lock is turned on per device, see [Child lock](wall-tablet.html#child-lock). Groups and scenes that contain one of them are locked too. Group actions skip the locked entities and their details stay closed. Only stopping a cover that moves stays possible. Cards you added yourself are not covered here either.
 
 ## People
 
@@ -116,7 +147,7 @@ Replace generated entity cards with blueprint cards for specific domains.
 
 ## User Permissions
 
-Restrict what non-admin users can see or edit.
+Restrict what non-admin users can see or edit, and choose per room and per entity which users see it. See [User permissions](user-permissions.html).
 
 ## Support
 

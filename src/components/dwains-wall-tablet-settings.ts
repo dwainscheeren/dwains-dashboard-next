@@ -1,5 +1,5 @@
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import type { HomeAssistant } from '../types/home-assistant';
 import { ddLocalize, ddLocalizePlural } from '../utils/localize';
 import { browseMedia, collectSlideshowImages, resolveImageUrl } from '../utils/screensaver-media';
@@ -21,6 +21,11 @@ import {
   type WallTabletPrefs,
   type WallTabletScreensaverMode,
 } from '../utils/wall-tablet';
+import { MAX_SCREENSAVER_AREAS } from '../utils/wall-tablet';
+import { wakeLockSupported } from '../utils/wake-lock';
+import type { DwainsDashboardSettings } from '../types/strategy';
+import { chosenCalendars } from '../utils/agenda';
+import { normalizeEntityIds } from '../utils/entity-guard';
 import './dwains-media-picker';
 import type { MediaPickedDetail } from './dwains-media-picker';
 
@@ -56,6 +61,9 @@ export class DwainsWallTabletSettings extends LitElement {
   @state() private _preview?: PhotoPreview;
   /** The link field rejected what was typed. */
   @state() private _linkInvalid = false;
+
+  /** The dashboard settings, to explain what still has to be chosen there. */
+  @property({ attribute: false }) public settings: DwainsDashboardSettings = {};
 
   set hass(hass: HomeAssistant | undefined) {
     const old = this._hass;
@@ -142,7 +150,13 @@ export class DwainsWallTabletSettings extends LitElement {
     this._update({ enabled: Boolean((event.target as HTMLInputElement | null)?.checked) });
   };
 
-  private _toggle(key: 'slideshowShuffle' | 'photoClock') {
+  private _toggleArea(areaId: string): void {
+    const areas = this._prefs.screensaverAreas;
+    if (areas.includes(areaId)) this._update({ screensaverAreas: areas.filter(id => id !== areaId) });
+    else if (areas.length < MAX_SCREENSAVER_AREAS) this._update({ screensaverAreas: [...areas, areaId] });
+  }
+
+  private _toggle(key: 'slideshowShuffle' | 'photoClock' | 'keepAwake' | 'screensaverEvents' | 'screensaverTodos' | 'childLock') {
     return (event: Event): void => {
       event.stopPropagation();
       this._update({ [key]: Boolean((event.target as HTMLInputElement | null)?.checked) });
@@ -249,6 +263,10 @@ export class DwainsWallTabletSettings extends LitElement {
           !enabled
         )}
 
+        ${this._renderSwitch('keep-awake', this._t('kiosk.keep_awake'), this._t(
+          wakeLockSupported() ? 'kiosk.keep_awake_description' : 'kiosk.keep_awake_unsupported'
+        ), prefs.keepAwake, this._toggle('keepAwake'), !enabled || !wakeLockSupported())}
+
         ${this._renderChoices(
           'screensaver',
           this._t('kiosk.screensaver'),
@@ -290,6 +308,8 @@ export class DwainsWallTabletSettings extends LitElement {
             )
           : this._renderPhotoRows(screensaverOff)}
 
+        ${this._renderScreensaverInfo(screensaverOff)}
+
         <div class="row">
           <span class="row-copy">
             <strong>${this._t('kiosk.preview')}</strong>
@@ -300,6 +320,16 @@ export class DwainsWallTabletSettings extends LitElement {
             <span>${this._t('kiosk.preview_action')}</span>
           </button>
         </div>
+
+        ${this._renderSwitch(
+          'child-lock',
+          this._t('child_lock.title'),
+          this._t(normalizeEntityIds(this.settings?.child_lock_entities).length
+            ? 'child_lock.description'
+            : 'child_lock.description_empty'),
+          prefs.childLock,
+          this._toggle('childLock')
+        )}
 
         <div class="note">
           <ha-icon icon="mdi:gesture-tap-hold"></ha-icon>
@@ -319,6 +349,79 @@ export class DwainsWallTabletSettings extends LitElement {
             })}</span>
             <code>${this._exampleUrl(true)}</code>
           </span>
+        </div>
+      </div>
+    `;
+  }
+
+  private _renderSwitch(
+    id: string,
+    title: string,
+    description: string,
+    checked: boolean,
+    onChange: (event: Event) => void,
+    disabled = false
+  ) {
+    return html`
+      <div class="row ${disabled ? 'is-disabled' : ''}">
+        <span class="row-copy">
+          <strong id=${`wall-tablet-${id}`}>${title}</strong>
+          <small>${description}</small>
+        </span>
+        <ha-switch
+          aria-labelledby=${`wall-tablet-${id}`}
+          .checked=${checked}
+          .disabled=${disabled}
+          @change=${onChange}
+        ></ha-switch>
+      </div>
+    `;
+  }
+
+  /** What the screensaver shows below the clock. */
+  private _renderScreensaverInfo(disabled: boolean) {
+    const prefs = this._prefs;
+    const hasCalendars = chosenCalendars(this.settings, this._hass?.states).length > 0;
+    const areas = Object.values(this._hass?.areas || {}) as Array<{
+      area_id: string; name: string; temperature_entity_id?: string | null;
+    }>;
+    const withTemperature = areas.filter(area => area.temperature_entity_id);
+    const full = prefs.screensaverAreas.length >= MAX_SCREENSAVER_AREAS;
+    return html`
+      ${this._renderSwitch(
+        'screensaver-events',
+        this._t('kiosk.screensaver_events'),
+        this._t(hasCalendars ? 'kiosk.screensaver_events_description' : 'kiosk.screensaver_events_none'),
+        prefs.screensaverEvents,
+        this._toggle('screensaverEvents'),
+        disabled || !hasCalendars
+      )}
+      ${this._renderSwitch(
+        'screensaver-todos',
+        this._t('kiosk.screensaver_todos'),
+        this._t('kiosk.screensaver_todos_description'),
+        prefs.screensaverTodos,
+        this._toggle('screensaverTodos'),
+        disabled
+      )}
+      <div class="row choice-row ${disabled ? 'is-disabled' : ''}">
+        <span class="row-copy">
+          <strong id="wall-tablet-rooms">${this._t('kiosk.screensaver_rooms')}</strong>
+          <small>${this._t(withTemperature.length ? 'kiosk.screensaver_rooms_description' : 'kiosk.screensaver_rooms_none')}</small>
+        </span>
+        <div class="choices" role="group" aria-labelledby="wall-tablet-rooms">
+          ${withTemperature.map(area => {
+            const selected = prefs.screensaverAreas.includes(area.area_id);
+            return html`
+              <button
+                type="button"
+                class="choice ${selected ? 'selected' : ''}"
+                aria-pressed=${selected ? 'true' : 'false'}
+                ?disabled=${disabled || (full && !selected)}
+                @click=${() => this._toggleArea(area.area_id)}
+              >${area.name}</button>
+            `;
+          })}
         </div>
       </div>
     `;

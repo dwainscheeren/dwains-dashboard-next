@@ -13,6 +13,20 @@ The header can show:
 - Notifications
 - Time and date on desktop
 - Settings button
+- Notices you made yourself
+- The child lock, on devices where it is turned on
+
+Tap the weather for the forecast: the coming hours, the coming days and details such as the wind, the humidity and sunrise. It shows what your weather service offers.
+
+### Notices
+
+A notice appears at the top of Home only when it matters, for example **Mail in the mailbox** or **The washing machine is done**. Make them in **Dashboard settings > Header & status > Notices**:
+
+- Choose an entity and when it shows: when it is active, equal to or not equal to a state, or above or below a number.
+- The text and the icon are optional. Without a text the notice shows the name and the state of the entity.
+- **When tapped** either opens the details, or dismisses the notice on this device until the entity changes again.
+
+An entity that is unavailable never shows a notice.
 
 The alarm chip is red and pulses while the alarm is triggered, blue when it is armed, green when it is disarmed and grey while it is arming or pending. Pick the alarm in **Dashboard settings > Header & status**.
 
@@ -29,11 +43,20 @@ Now playing is a section of the Home page: move or hide it in **Dashboard settin
 
 Dashboards set up before Now playing became a section keep their choice: the older **Off** setting keeps the Home section hidden until you change the Home sections, and **All pages** keeps the bar on the room pages until you change the room switch.
 
+## Today
+
+Today shows what is left of the day: the events of your calendars, the to-do items that are due and overdue, and the first event of tomorrow. Choose the calendars, and whether to-do items are included, in **Dashboard settings > Home page > Today**. The section appears once a calendar is chosen and is second by default; move or hide it like the other sections.
+
+- Events that are over disappear by themselves. An event that is in two calendars is shown once.
+- Tap an event, or the calendar button, to open the calendar of the month with the events of every day. Tap a day to see its events. The week starts on the day set in your Home Assistant profile.
+- Today is read only. Add and change events in Home Assistant.
+
 ## Sections
 
 The home page can show these sections:
 
 - Now playing
+- Today
 - Areas
 - Cameras
 - House information
@@ -78,6 +101,8 @@ The device group cards only appear while something is active. Tap a card to see 
 - Covers are split by type: **Windows open**, **Doors open**, **Gates open** (garages and gates) and **Shading closed** (blinds, shutters, curtains and covers without a type). A partly open window counts as open and partly lowered shading as closed. Awnings count as shading while they are rolled out.
 - Open windows and doors, smoke and leaks show an alert icon.
 - Urgent cards are red and come first: the alarm and smoke, gas, leak, carbon monoxide, problem, safety, tamper, heat and cold sensors. While the alarm is triggered, motion, windows, doors, openings and gates are urgent too.
+
+Leave an entity out of these cards, the room badges and the alerts in **Dashboard settings > Header & status > Not in the status**, for example a sliding door that is open all day. It stays on its room page. Think twice before you leave out a smoke or leak sensor.
 
 On desktop, room pages show the same cards in a row at the top. When they do not fit, arrow buttons appear at the ends of the row and the mouse wheel scrolls it sideways.
 

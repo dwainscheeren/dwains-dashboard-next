@@ -1,5 +1,5 @@
 import type { HomeAssistant } from '../types/home-assistant';
-import type { AreaConfig, AreaOptions, DeviceConfig, DwainsDashboardConfig, EntityConfig } from '../types/strategy';
+import type { AreaConfig, AreaOptions, AreasDisplay, DeviceConfig, DwainsDashboardConfig, EntityConfig } from '../types/strategy';
 import { getEntityRegistry } from './entity-registry';
 
 // Lookup tables derived from the dashboard config. Home Assistant sets `hass`
@@ -16,7 +16,8 @@ const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 function memoByIdentity<K extends object, V>(build: (key: K) => V): (key: K | null | undefined, fallback: V) => V {
   const cache = new WeakMap<K, V>();
   return (key, fallback) => {
-    if (!key) return fallback;
+    // Stored by hand, a list can be anything.
+    if (!key || typeof key !== 'object') return fallback;
     let value = cache.get(key);
     if (value === undefined) {
       value = build(key);
@@ -48,6 +49,26 @@ const groupsHiddenCache = memoByIdentity((groupsOptions: NonNullable<AreaOptions
   return hidden as ReadonlySet<string>;
 });
 
+// A stored set together with what the current user may not see. Both parts
+// keep their identity while the config is unchanged, so the union is kept too.
+const unionCache = new WeakMap<object, WeakMap<object, ReadonlySet<string>>>();
+
+function unionSet(stored: ReadonlySet<string>, viewer: ReadonlySet<string>): ReadonlySet<string> {
+  if (!viewer.size) return stored;
+  if (!stored.size) return viewer;
+  let byViewer = unionCache.get(stored);
+  if (!byViewer) {
+    byViewer = new WeakMap();
+    unionCache.set(stored, byViewer);
+  }
+  let union = byViewer.get(viewer);
+  if (!union) {
+    union = new Set([...stored, ...viewer]);
+    byViewer.set(viewer, union);
+  }
+  return union;
+}
+
 const EMPTY_ENTITY_MAP = new Map<string, EntityConfig>();
 const EMPTY_DEVICE_MAP = new Map<string, DeviceConfig>();
 const EMPTY_AREA_MAP = new Map<string, AreaConfig>();
@@ -74,22 +95,61 @@ export function getDevicesPageHiddenEntityIdSet(config?: DwainsDashboardConfig |
   return stringSetCache(config?.device_admission?.hidden_entities, EMPTY_SET);
 }
 
-/** Areas hidden in the dashboard area settings. */
+/** Areas the current user may not see. */
+export function getViewerHiddenAreaIdSet(config?: DwainsDashboardConfig | null): ReadonlySet<string> {
+  return stringSetCache(config?.viewer?.hidden_areas, EMPTY_SET);
+}
+
+/** Entities the current user may not see. */
+export function getViewerHiddenEntityIdSet(config?: DwainsDashboardConfig | null): ReadonlySet<string> {
+  return stringSetCache(config?.viewer?.hidden_entities, EMPTY_SET);
+}
+
+/** Areas hidden in the dashboard area settings or for the current user. */
 export function getHiddenAreaIdSet(config?: DwainsDashboardConfig | null): ReadonlySet<string> {
-  return stringSetCache(config?.areas_display?.hidden, EMPTY_SET);
+  return unionSet(stringSetCache(config?.areas_display?.hidden, EMPTY_SET), getViewerHiddenAreaIdSet(config));
 }
 
-/** Persons hidden in the dashboard settings. */
+const displayCache = new WeakMap<object, WeakMap<object, AreasDisplay>>();
+const NO_DISPLAY: AreasDisplay = {};
+
+/** The area order and visibility with the areas hidden for the current user added. */
+export function visibleAreasDisplay(config?: DwainsDashboardConfig | null): AreasDisplay | undefined {
+  const viewerAreas = config?.viewer?.hidden_areas;
+  if (!viewerAreas?.length) return config?.areas_display;
+  const display = config?.areas_display || NO_DISPLAY;
+  let byViewer = displayCache.get(display);
+  if (!byViewer) {
+    byViewer = new WeakMap();
+    displayCache.set(display, byViewer);
+  }
+  let result = byViewer.get(viewerAreas);
+  if (!result) {
+    result = { ...display, hidden: [...new Set([...(display.hidden || []), ...viewerAreas])] };
+    byViewer.set(viewerAreas, result);
+  }
+  return result;
+}
+
+/** Entities left out of the status cards, badges and alerts. */
+export function getStatusExcludedEntityIdSet(config?: DwainsDashboardConfig | null): ReadonlySet<string> {
+  return stringSetCache(config?.settings?.status_excluded_entities, EMPTY_SET);
+}
+
+/** Persons hidden in the dashboard settings or for the current user. */
 export function getHiddenPersonIdSet(config?: DwainsDashboardConfig | null): ReadonlySet<string> {
-  return stringSetCache(config?.settings?.hidden_persons, EMPTY_SET);
+  return unionSet(stringSetCache(config?.settings?.hidden_persons, EMPTY_SET), getViewerHiddenEntityIdSet(config));
 }
 
-/** Every entity hidden in any group of this area. */
+/** Every entity hidden in any group of this area or for the current user. */
 export function getAreaHiddenEntityIdSet(
   config: DwainsDashboardConfig | null | undefined,
   areaId: string
 ): ReadonlySet<string> {
-  return groupsHiddenCache(config?.areas_options?.[areaId]?.groups_options, EMPTY_SET);
+  return unionSet(
+    groupsHiddenCache(config?.areas_options?.[areaId]?.groups_options, EMPTY_SET),
+    getViewerHiddenEntityIdSet(config)
+  );
 }
 
 /**
@@ -126,4 +186,18 @@ export function resolveStatusEntityAreaId(
   entityConfig: EntityConfig | undefined = getEntityConfigMap(config).get(entityId)
 ): string | null | undefined {
   return (entityConfig && configEntityAreaId(config, entityConfig)) || getEntityRegistry(hass)[entityId]?.area_id;
+}
+
+/** Whether the current user may not see this entity, or the room it is in. */
+export function isHiddenForViewer(
+  hass: HomeAssistant | undefined,
+  config: DwainsDashboardConfig | null | undefined,
+  entityId: string
+): boolean {
+  if (!config?.viewer) return false;
+  if (getViewerHiddenEntityIdSet(config).has(entityId)) return true;
+  const areas = getViewerHiddenAreaIdSet(config);
+  if (!areas.size) return false;
+  const areaId = resolveStatusEntityAreaId(hass, config, entityId);
+  return Boolean(areaId && areas.has(areaId));
 }

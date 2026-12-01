@@ -7,8 +7,8 @@ import { resetEnergyPowerConfigCache } from '../src/utils/energy-prefs';
 import { getEntityRegistry } from '../src/utils/entity-registry';
 
 // Keys that are not stored by the user: registry data is loaded live on every
-// render and the rest are legacy fields the strategy does not own.
-type NotPersistedKey = 'type' | 'areas' | 'devices' | 'entities' | 'floors' | 'views' | 'persons' | 'global_options';
+// render, the limits of the current user are worked out for that user and the rest are legacy fields the strategy does not own.
+type NotPersistedKey = 'type' | 'areas' | 'devices' | 'entities' | 'floors' | 'viewer' | 'views' | 'persons' | 'global_options';
 type PersistedKey = Exclude<keyof DwainsDashboardConfig, NotPersistedKey>;
 
 // One realistic value for every persisted key. The mapped type makes this a

@@ -12,6 +12,10 @@ import {
   isPlayingState,
 } from '../utils/now-playing';
 import { getEntityRegistry } from '../utils/entity-registry';
+import type { DwainsDashboardSettings } from '../types/strategy';
+import { confirmGate, entityGuard } from '../utils/entity-guard';
+import { isChildLocked } from '../utils/child-lock';
+import { dashboardSegmentFromPath } from '../utils/wall-tablet';
 import { fireEvent } from './utils/fire-event';
 
 export interface NowPlayingPlayer {
@@ -41,6 +45,8 @@ interface OptimisticPlayback {
 export class DwainsNowPlayingBar extends LitElement {
   @property({ attribute: false }) public hass?: HomeAssistant;
   @property({ attribute: false }) public players: NowPlayingPlayer[] = [];
+  /** For the entities that ask first or that the child lock blocks. */
+  @property({ attribute: false }) public settings?: DwainsDashboardSettings;
   /** Floating above the mobile bottom navigation instead of inline. */
   @property({ type: Boolean, reflect: true }) public floating = false;
 
@@ -87,7 +93,23 @@ export class DwainsNowPlayingBar extends LitElement {
       stateObj.entity_id;
   }
 
+  private _guard(entityId: string) {
+    return entityGuard(this.settings, entityId, isChildLocked(dashboardSegmentFromPath(window.location.pathname)), this.hass?.states);
+  }
+
+  private _mayControl(entityId: string, action: string): boolean {
+    const guard = this._guard(entityId);
+    if (guard === 'none' || (guard === 'confirm' && confirmGate.request(entityId, action))) return true;
+    fireEvent(this, 'hass-notification', { message: this._t(guard === 'locked' ? 'child_lock.blocked' : 'guard.tap_again') });
+    return false;
+  }
+
   private _openMoreInfo(entityId: string): void {
+    // The details can control the player as well.
+    if (this._guard(entityId) === 'locked') {
+      fireEvent(this, 'hass-notification', { message: this._t('child_lock.blocked') });
+      return;
+    }
     fireEvent(this, 'hass-more-info', { entityId });
   }
 
@@ -101,6 +123,7 @@ export class DwainsNowPlayingBar extends LitElement {
 
   private async _togglePlayback(stateObj: HassEntity, name: string): Promise<void> {
     const entityId = stateObj.entity_id;
+    if (!this._mayControl(entityId, 'media_play_pause')) return;
     const next = isPlayingState(this._shownState(stateObj)) ? 'paused' : 'playing';
     this._pinnedEntityId = entityId;
     this._optimistic = { entityId, state: next, expiresAt: Date.now() + OPTIMISTIC_TTL_MS };
@@ -116,6 +139,7 @@ export class DwainsNowPlayingBar extends LitElement {
 
   private async _nextTrack(stateObj: HassEntity, name: string): Promise<void> {
     const entityId = stateObj.entity_id;
+    if (!this._mayControl(entityId, 'media_next_track')) return;
     this._pinnedEntityId = entityId;
     try {
       await this.hass!.callService('media_player', 'media_next_track', { entity_id: entityId });

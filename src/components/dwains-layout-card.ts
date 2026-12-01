@@ -25,7 +25,15 @@ import {
 import { formatClock, msUntilNextMinute } from '../utils/clock';
 import { isEntityActionAvailable, isHiddenAsUnavailable, splitHiddenUnavailableEntities } from '../utils/entity-availability';
 import { coverSupportsCommand, DeviceCommands, roomDeviceCommand, supportsDeviceCommand, type DeviceCommand } from '../utils/device-commands';
-import { getAreaConfigMap, getEntityConfigMap, getHiddenPersonIdSet, resolveStatusEntityAreaId } from '../utils/entity-lookups';
+import {
+  getAreaConfigMap,
+  getEntityConfigMap,
+  getHiddenPersonIdSet,
+  getViewerHiddenAreaIdSet,
+  isHiddenForViewer,
+  resolveStatusEntityAreaId,
+  visibleAreasDisplay,
+} from '../utils/entity-lookups';
 import { getDomainStates } from '../utils/state-index';
 import {
   hasRelevantStateChange,
@@ -49,6 +57,7 @@ import { getDeviceClassName, getDomainName } from '../utils/domain-names';
 import { filterHiddenDeviceEntities } from '../utils/device-admission';
 import { findReplacementAssignment, resolveEntityCardConfig } from '../utils/blueprint-replacements';
 import { restrictNonAdminDashboardSettings } from '../utils/security';
+import { configForViewer } from '../utils/viewer-access';
 import {
   areaEntityDeviceLabel,
   areaGroupOrderIndex,
@@ -64,8 +73,17 @@ import {
 } from '../utils/area-entities';
 import { registryEntityDisplayName } from '../utils/entity-names';
 import { tileTapToggles } from '../utils/tile-tap';
+import { tileActiveClass, tileLightsUp } from '../utils/tile-style';
+import { ENTITY_GUARD_CHANGED_EVENT, confirmGate, entityGuard, groupNeedsConfirmation, unlockedEntityIds } from '../utils/entity-guard';
+import { CHILD_LOCK_HOLD_MS, isChildLockAvailable, isChildLocked, setChildLocked } from '../utils/child-lock';
+import { activeNotices, dismissNotice, normalizeNotices, noticeOccurrence, readDismissedNotices, type ActiveNotice } from '../utils/notices';
+import { chosenCalendars } from '../utils/agenda';
+import { SENSOR_HISTORY_EVENT, SPARKLINE_HEIGHT, SPARKLINE_WIDTH, hasSensorGraph, sensorSparkline } from '../utils/sensor-history';
+import { applySetup, canStoreSetup, isFreshDashboard, type SetupChoices } from '../utils/setup';
 import { tileTap } from '../utils/tile-tap-directive';
 import { tileSurfaceStyles } from './styles/tile-surface-styles';
+import { tileActiveStyles } from './styles/tile-active-styles';
+import { homeExtrasStyles } from './styles/home-extras-styles';
 import { areaPageEntities } from '../utils/area-energy-sensors';
 import { mergeReorderedSubset } from '../utils/list-order';
 import { DASHBOARD_NAVIGATION_REQUEST_EVENT, navigateHomeAssistant, openHomeAssistantProfile } from '../utils/navigation';
@@ -78,6 +96,8 @@ import { normalizeHomeScenes, resolveHomeSceneItems, type HomeSceneItem } from '
 import { formatEntityStateWithUnit, formatValueWithUnit } from '../utils/unit-format';
 import { showDomainEntitiesDialog } from './utils/show-domain-entities-dialog';
 import { showHousePowerDialog } from './utils/show-house-power-dialog';
+import { showCalendarDialog, showSetupDialog, showWeatherDialog } from './utils/show-dialogs';
+import './dwains-today-card';
 import { showCardEditorDialog } from './utils/show-card-editor-dialog';
 import { layoutCardStyles } from './styles/layout-card-styles';
 import { layoutControlsStyles } from './styles/layout-controls-styles';
@@ -88,6 +108,7 @@ import { TRANSLATIONS_LOADED_EVENT } from '../i18n';
 const loadStrategyEditor = () => import('./dwains-dashboard-strategy-editor');
 import { ensureBottomNav } from './dwains-bottom-nav';
 import './utils/dd-card-host';
+import { cardGuardStyles, isCardGuarded, renderCardGuard } from './utils/card-guard';
 import './utils/dd-tile-host';
 import { fireEvent } from './utils/fire-event';
 import { closeConfirmDialog, showConfirmDialog } from './utils/confirm-dialog';
@@ -109,7 +130,7 @@ import {
 } from '../utils/now-playing';
 import type { NowPlayingPlayer } from './dwains-now-playing-bar';
 import './dwains-now-playing-bar';
-import { WALL_TABLET_RESET_EVENT } from '../utils/wall-tablet';
+import { WALL_TABLET_CHANGED_EVENT, WALL_TABLET_RESET_EVENT, dashboardSegmentFromPath } from '../utils/wall-tablet';
 
 // Use DomainCount from header-status-domains utility
 type DomainCount = StatusDomainCount;
@@ -344,6 +365,13 @@ export class DwainsLayoutCard extends LitElement {
   private _settingsBaseline?: Record<string, unknown>;
   private _pendingSettingsDraft?: DashboardSettingsDraft;
   private _settingsEditorInitialized = false;
+  /** Notices that were dismissed on this device. */
+  private _dismissedNotices: ReadonlySet<string> = readDismissedNotices();
+  /** The lock button is being held. */
+  @state() private _childLockHolding = false;
+  private _childLockTimer?: number;
+  /** The first-run setup was opened by itself in this session. */
+  private _setupOffered = false;
 
   // Debounce timers
   private _updateDebounceTimer?: number;
@@ -401,7 +429,100 @@ export class DwainsLayoutCard extends LitElement {
   }
 
   private _canManageDashboard(): boolean {
-    return !restrictNonAdminDashboardSettings(this.hass, this.config?.settings);
+    return !restrictNonAdminDashboardSettings(this.hass, this.config?.settings) && !this._childLocked();
+  }
+
+  // ---- Child lock and second tap -------------------------------------------
+
+  private _dashSegment(): string {
+    return dashboardSegmentFromPath(window.location.pathname);
+  }
+
+  private _childLocked(): boolean {
+    return isChildLocked(this._dashSegment());
+  }
+
+  /**
+   * Whether an entity may be controlled now. A locked entity says so, and an
+   * entity that asks first waits for a second tap on the same control.
+   */
+  private _mayControl(entityId: string, action = ''): boolean {
+    const guard = entityGuard(this.config?.settings, entityId, this._childLocked(), this.hass?.states);
+    if (guard === 'none') return true;
+    if (guard === 'locked') {
+      this._showToast(this._t('child_lock.blocked'));
+      return false;
+    }
+    if (confirmGate.request(entityId, action)) return true;
+    this._showToast(this._t('guard.tap_again'));
+    return false;
+  }
+
+  /** The entities of a group action that may be controlled. */
+  private _controllableIds(entityIds: readonly string[]): string[] {
+    const ids = unlockedEntityIds(this.config?.settings, entityIds, this._childLocked(), this.hass?.states);
+    if (!ids.length && entityIds.length) this._showToast(this._t('child_lock.blocked'));
+    return ids;
+  }
+
+  private _startChildLockHold = (event: Event): void => {
+    if (event instanceof PointerEvent && (event.button !== 0 || !event.isPrimary)) return;
+    this._cancelChildLockHold();
+    this._childLockHolding = true;
+    this._childLockTimer = window.setTimeout(() => {
+      this._cancelChildLockHold();
+      const segment = this._dashSegment();
+      const locked = !isChildLocked(segment);
+      setChildLocked(segment, locked);
+      fireEvent(window, 'haptic', 'medium');
+      this._showToast(this._t(locked ? 'child_lock.now_locked' : 'child_lock.now_unlocked'));
+    }, CHILD_LOCK_HOLD_MS);
+  };
+
+  private _cancelChildLockHold = (): void => {
+    if (this._childLockTimer !== undefined) window.clearTimeout(this._childLockTimer);
+    this._childLockTimer = undefined;
+    this._childLockHolding = false;
+  };
+
+  private _handleChildLockKey = (event: KeyboardEvent): void => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (event.type === 'keydown' && !event.repeat) this._startChildLockHold(event);
+    else if (event.type === 'keyup') this._cancelChildLockHold();
+  };
+
+  /** Letting go too early explains how the lock works. */
+  private _handleChildLockRelease = (): void => {
+    if (!this._childLockHolding) return;
+    this._cancelChildLockHold();
+    this._showToast(this._t(this._childLocked() ? 'child_lock.hold_to_unlock' : 'child_lock.hold_to_lock'));
+  };
+
+  private _renderChildLock() {
+    if (!isChildLockAvailable(this._dashSegment())) return nothing;
+    const locked = this._childLocked();
+    const label = this._t(locked ? 'child_lock.hold_to_unlock' : 'child_lock.hold_to_lock');
+    return html`
+      <button
+        class="welcome-action child-lock ${locked ? 'is-locked' : ''} ${this._childLockHolding ? 'holding' : ''}"
+        style=${`--dd-hold: ${CHILD_LOCK_HOLD_MS}ms`}
+        type="button"
+        title=${label}
+        aria-label=${label}
+        aria-pressed=${locked ? 'true' : 'false'}
+        @pointerdown=${this._startChildLockHold}
+        @pointerup=${this._handleChildLockRelease}
+        @pointerleave=${this._cancelChildLockHold}
+        @pointercancel=${this._cancelChildLockHold}
+        @keydown=${this._handleChildLockKey}
+        @keyup=${this._handleChildLockKey}
+        @contextmenu=${(event: Event) => event.preventDefault()}
+      >
+        <ha-icon icon=${locked ? 'mdi:lock' : 'mdi:lock-open-variant-outline'}></ha-icon>
+        <svg class="hold-ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" pathLength="100"></circle></svg>
+      </button>
+    `;
   }
 
   private _areaEditModeStorageKey(): string {
@@ -470,7 +591,8 @@ export class DwainsLayoutCard extends LitElement {
       state &&
       !isHiddenAsUnavailable(state) &&
       !registry?.hidden_by &&
-      !registry?.hidden
+      !registry?.hidden &&
+      !isHiddenForViewer(this.hass, this.config, entityId)
     );
   }
 
@@ -558,7 +680,7 @@ export class DwainsLayoutCard extends LitElement {
     };
   }
 
-  static override styles = [layoutCardStyles, layoutControlsStyles, pageHeaderStyles, tileSurfaceStyles];
+  static override styles = [layoutCardStyles, layoutControlsStyles, pageHeaderStyles, tileSurfaceStyles, tileActiveStyles, cardGuardStyles, homeExtrasStyles];
 
   connectedCallback() {
     super.connectedCallback();
@@ -575,8 +697,12 @@ export class DwainsLayoutCard extends LitElement {
     window.addEventListener('dwains-dashboard-next-toggle-area-nav', this._handleAreaNavToggle);
     window.addEventListener('dwains-dashboard-next-open-settings', this._handleOpenSettingsEvent);
     window.addEventListener('dwains-dashboard-next-open-home', this._handleOpenHomeEvent);
+    window.addEventListener('dwains-dashboard-next-open-setup', this._handleOpenSetupEvent);
     window.addEventListener(DASHBOARD_NAVIGATION_REQUEST_EVENT, this._handleNavigationRequest);
     window.addEventListener(WALL_TABLET_RESET_EVENT, this._handleWallTabletReset);
+    window.addEventListener(WALL_TABLET_CHANGED_EVENT, this._handleDevicePrefsChanged);
+    window.addEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleDevicePrefsChanged);
+    window.addEventListener(SENSOR_HISTORY_EVENT, this._handleSensorHistory);
     this._startTimeUpdate();
     this._initializeObservers();
     // After navigating away and back the card is connected again: subscribe
@@ -589,6 +715,11 @@ export class DwainsLayoutCard extends LitElement {
 
   protected override willUpdate(changedProps: PropertyValues): void {
     super.willUpdate(changedProps);
+
+    if (this.config && this.hass && (changedProps.has('config') || changedProps.has('hass'))) {
+      const config = configForViewer(this.config, this.hass.user?.id);
+      if (config !== this.config) this.config = config;
+    }
 
     if (changedProps.has('config') && this.hass) {
       this._clearEntityCardsCache();
@@ -620,6 +751,20 @@ export class DwainsLayoutCard extends LitElement {
     this.requestUpdate();
   };
 
+  /** The child lock, or the tile that waits for a second tap, changed. */
+  private _handleDevicePrefsChanged = (): void => {
+    // Locked: leave what can not be used any more.
+    if (this._childLocked() && this._editMode) {
+      this._editMode = false;
+      this._rememberAreaEditMode(null);
+    }
+    this.requestUpdate();
+  };
+
+  private _handleSensorHistory = (): void => {
+    if (this._sensorGraphs()) this.requestUpdate();
+  };
+
   private _energyUnsub?: () => void;
 
   private _handleEnergySettingsChanged = (): void => {
@@ -635,8 +780,13 @@ export class DwainsLayoutCard extends LitElement {
     window.removeEventListener('dwains-dashboard-next-toggle-area-nav', this._handleAreaNavToggle);
     window.removeEventListener('dwains-dashboard-next-open-settings', this._handleOpenSettingsEvent);
     window.removeEventListener('dwains-dashboard-next-open-home', this._handleOpenHomeEvent);
+    window.removeEventListener('dwains-dashboard-next-open-setup', this._handleOpenSetupEvent);
     window.removeEventListener(DASHBOARD_NAVIGATION_REQUEST_EVENT, this._handleNavigationRequest);
     window.removeEventListener(WALL_TABLET_RESET_EVENT, this._handleWallTabletReset);
+    window.removeEventListener(WALL_TABLET_CHANGED_EVENT, this._handleDevicePrefsChanged);
+    window.removeEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleDevicePrefsChanged);
+    window.removeEventListener(SENSOR_HISTORY_EVENT, this._handleSensorHistory);
+    this._cancelChildLockHold();
     window.removeEventListener('pointermove', this._handleSidebarResizeMove);
     window.removeEventListener('pointerup', this._handleSidebarResizeEnd);
     window.removeEventListener('pointercancel', this._handleSidebarResizeEnd);
@@ -945,7 +1095,7 @@ export class DwainsLayoutCard extends LitElement {
 
   private _handleShowMoreInfo = (e: Event) => {
     const event = e as CustomEvent;
-    fireEvent(this, 'hass-more-info', { entityId: event.detail.entityId });
+    this._showMoreInfo(event.detail.entityId);
   };
 
   private _checkMobile() {
@@ -1316,6 +1466,7 @@ export class DwainsLayoutCard extends LitElement {
       this._ensurePersistentNotificationsFeature();
       this._ensureHomeSummariesRefresh();
       this._ensureFavoriteSuggestionsFeature();
+      this._offerSetup();
     }
 
     if (changedProps.has('config')) {
@@ -1468,6 +1619,8 @@ export class DwainsLayoutCard extends LitElement {
       ...(config.favorites || []),
       ...suggestedFavorites,
       ...normalizeHomeScenes(config.settings?.home_scenes),
+      ...normalizeNotices(config.settings?.notices).map(notice => notice.entity),
+      ...(config.settings?.calendars || []),
     ]);
     if (config.settings?.weather_entity_id) ids.add(config.settings.weather_entity_id);
     if (config.settings?.alarm_entity_id && config.settings.show_alarm !== false) ids.add(config.settings.alarm_entity_id);
@@ -1507,6 +1660,7 @@ export class DwainsLayoutCard extends LitElement {
       'sidebar-resizing': this._isResizingSidebar,
       'sidebar-collapsed': this._isDesktopAreaSidebarCollapsed(),
       'has-floating-now-playing': floatingNowPlaying,
+      [tileActiveClass(this.config.settings)]: true,
     };
 
     return html`
@@ -1615,6 +1769,7 @@ export class DwainsLayoutCard extends LitElement {
         class=${floating ? 'floating' : 'inline'}
         .hass=${this.hass}
         .players=${players}
+        .settings=${this.config?.settings}
         .floating=${floating}
       ></dwains-dashboard-next-now-playing>
     `;
@@ -1866,7 +2021,7 @@ export class DwainsLayoutCard extends LitElement {
     if (!this.config?.areas) return [];
 
     // Use the sortAreas helper from the area-entities utils. The result is shared, do not mutate it.
-    return this._visibleSortedAreas(this.config.areas, this.config.areas_display, ddLocale(this.hass));
+    return this._visibleSortedAreas(this.config.areas, visibleAreasDisplay(this.config), ddLocale(this.hass));
   }
 
   private _visibleSortedAreas = memoizeOne((
@@ -2085,7 +2240,7 @@ export class DwainsLayoutCard extends LitElement {
         type="button"
         title=${this._weatherTitle(weatherEntity)}
         aria-label=${this._weatherTitle(weatherEntity)}
-        @click=${() => this._showMoreInfo(weatherEntity.entity_id)}
+        @click=${() => showWeatherDialog(this, { entityId: weatherEntity.entity_id })}
       >
         <span class="weather-icon-compact">
           <ha-icon icon=${weatherEntity.attributes.icon || 'mdi:weather-cloudy'}></ha-icon>
@@ -2369,6 +2524,8 @@ export class DwainsLayoutCard extends LitElement {
       case 'now_playing':
         // Phones float the bar above the bottom navigation instead.
         return !this._isMobile ? this._renderNowPlayingBar(false) : nothing;
+      case 'today':
+        return this._renderHomeToday();
       case 'summaries':
         return this._renderHomeSummaries();
       case 'cameras':
@@ -2564,7 +2721,10 @@ export class DwainsLayoutCard extends LitElement {
 
   private _getHomeTodoEntities(): string[] {
     if (!this.hass) return [];
-    return this._homeTodoEntities(this.hass.states, getEntityRegistry(this.hass) as unknown as HomeAssistant['entities'], this.hass.language);
+    const entities = this._homeTodoEntities(this.hass.states, getEntityRegistry(this.hass) as unknown as HomeAssistant['entities'], this.hass.language);
+    return this.config?.viewer
+      ? entities.filter(entityId => !isHiddenForViewer(this.hass, this.config, entityId))
+      : entities;
   }
 
   private _homeTodoEntities = memoizeOne((
@@ -2691,6 +2851,7 @@ export class DwainsLayoutCard extends LitElement {
               </div>
             </div>
             <div class="welcome-actions">
+              ${this._renderChildLock()}
               ${this._canManageDashboard() ? html`
                 <button
                   class="welcome-action"
@@ -2730,7 +2891,7 @@ export class DwainsLayoutCard extends LitElement {
                   type="button"
                   title=${this._weatherTitle(weatherEntity)}
                   aria-label=${this._weatherTitle(weatherEntity)}
-                  @click=${() => this._showMoreInfo(weatherEntity.entity_id)}
+                  @click=${() => showWeatherDialog(this, { entityId: weatherEntity.entity_id })}
                 >
                   <ha-icon icon=${weatherEntity.attributes.icon || 'mdi:weather-cloudy'}></ha-icon>
                   <span class="weather-temp">${weatherTemperature}</span>
@@ -2739,6 +2900,7 @@ export class DwainsLayoutCard extends LitElement {
               ` : nothing}
             </div>
           ` : nothing}
+          ${this._renderNotices()}
           ${urgentStatuses.length ? html`
             <div class="welcome-alerts">
               ${urgentStatuses.map(domain => html`
@@ -2758,6 +2920,89 @@ export class DwainsLayoutCard extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  private _renderNotices() {
+    const notices = activeNotices(this.config?.settings, this.hass?.states, this._dismissedNotices)
+      .filter(({ notice }) => !isHiddenForViewer(this.hass, this.config, notice.entity));
+    if (!notices.length) return nothing;
+    return html`
+      <div class="welcome-notices">
+        ${repeat(notices, ({ notice }) => notice.id, active => this._renderNotice(active))}
+      </div>
+    `;
+  }
+
+  private _renderNotice({ notice, state }: ActiveNotice) {
+    const domain = notice.entity.split('.')[0] || '';
+    const icon = notice.icon || getEntityRegistry(this.hass)[notice.entity]?.icon || state.attributes?.icon ||
+      getDeviceClassIcon(domain, state.attributes?.device_class) || getDomainIcon(domain);
+    const name = this._entityDisplayName(state);
+    const value = this._formatFavoriteState(state);
+    const dismiss = notice.tap === 'dismiss';
+    const label = notice.text || `${name} · ${value}`;
+    return html`
+      <button
+        class="welcome-notice"
+        type="button"
+        style=${`--notice-color: ${getDomainColor(domain, state.attributes?.device_class)};`}
+        title=${dismiss ? this._t('notices.dismiss_named', { name: label }) : label}
+        aria-label=${dismiss ? this._t('notices.dismiss_named', { name: label }) : label}
+        @click=${() => {
+          if (!dismiss) {
+            this._showMoreInfo(notice.entity);
+            return;
+          }
+          this._dismissedNotices = dismissNotice(noticeOccurrence(notice, state));
+          this.requestUpdate();
+        }}
+      >
+        <ha-icon icon=${icon} aria-hidden="true"></ha-icon>
+        <span class="welcome-notice-text">${notice.text || name}</span>
+        ${notice.text ? nothing : html`<span class="welcome-notice-value">${value}</span>`}
+        ${dismiss ? html`<ha-icon class="welcome-notice-close" icon="mdi:close" aria-hidden="true"></ha-icon>` : nothing}
+      </button>
+    `;
+  }
+
+  private _renderHomeToday() {
+    const hass = this.hass;
+    const calendars = chosenCalendars(this.config?.settings, hass?.states)
+      .filter(id => !isHiddenForViewer(hass, this.config, id));
+    // The section appears once a calendar was chosen.
+    if (!calendars.length) return nothing;
+    const lists = this.config?.settings?.today_todos === false ? [] : this._getHomeTodoEntities();
+    const title = this._t('home_section.today.label');
+    return html`
+      <section class="home-today-section">
+        <div class="home-status-heading">
+          <ha-icon icon="mdi:calendar-today"></ha-icon>
+          <span>${title}</span>
+        </div>
+        ${this._renderMobileSectionHeading('today', title, {
+          onSeeAll: () => showCalendarDialog(this, { calendars }),
+        })}
+        <dwains-dashboard-next-today-card
+          .hass=${hass}
+          .calendars=${this._stableList('calendars', calendars)}
+          .lists=${this._stableList('lists', lists)}
+          @dd-open-calendar=${(event: CustomEvent<{ day?: Date }>) => showCalendarDialog(this, {
+            calendars,
+            ...(event.detail.day ? { day: event.detail.day } : {}),
+          })}
+        ></dwains-dashboard-next-today-card>
+      </section>
+    `;
+  }
+
+  private _stableLists = new Map<string, string[]>();
+
+  /** The same array while its contents are the same, so the child does not render again. */
+  private _stableList(key: string, list: string[]): string[] {
+    const known = this._stableLists.get(key);
+    if (known && known.length === list.length && known.every((id, index) => id === list[index])) return known;
+    this._stableLists.set(key, list);
+    return list;
   }
 
   private _homeUrgentStatuses(): DomainCount[] {
@@ -3379,13 +3624,13 @@ export class DwainsLayoutCard extends LitElement {
     // Outdoor areas never count for the indoor average. They are often hidden
     // from the dashboard, so the outdoor card looks at every area.
     const areas = scope === 'outdoor'
-      ? (this.config?.areas || []).filter(area => outdoorAreas.has(area.area_id))
+      ? (this.config?.areas || []).filter(area => outdoorAreas.has(area.area_id) && !getViewerHiddenAreaIdSet(this.config).has(area.area_id))
       : this._getVisibleSortedAreas().filter(area => !excludedAreas.has(area.area_id) && !outdoorAreas.has(area.area_id));
     areas.forEach(area => {
       const areaRegistry = this.hass?.areas?.[area.area_id] as any;
       (['temperature', 'humidity'] as const).forEach(kind => {
         const entityId = kind === 'temperature' ? areaRegistry?.temperature_entity_id : areaRegistry?.humidity_entity_id;
-        if (!entityId) return;
+        if (!entityId || isHiddenForViewer(this.hass, this.config, entityId)) return;
         const state = this.hass?.states?.[entityId];
         if (!state || state.state === 'unavailable' || state.state === 'unknown') return;
         const value = Number.parseFloat(state.state);
@@ -3602,12 +3847,15 @@ export class DwainsLayoutCard extends LitElement {
 
   private _getHomeSceneItems(): HomeSceneItem[] {
     if (!this.hass) return [];
-    return this._homeSceneItems(
+    const items = this._homeSceneItems(
       this.config?.settings?.home_scenes,
       this.hass.states,
       getEntityRegistry(this.hass),
       this.config?.settings?.hide_unavailable_entities !== false
     );
+    return this.config?.viewer
+      ? items.filter(item => !isHiddenForViewer(this.hass, this.config, item.entityId))
+      : items;
   }
 
   private _homeSceneItems = memoizeOne(resolveHomeSceneItems);
@@ -3715,6 +3963,7 @@ export class DwainsLayoutCard extends LitElement {
   private async _runHomeScene(item: HomeSceneItem): Promise<void> {
     const { entityId, domain, unavailable } = item;
     if (unavailable || !this.hass || this._homeSceneFeedback[entityId] === 'pending') return;
+    if (!this._mayControl(entityId, 'activate')) return;
 
     const name = this._homeSceneName(entityId);
     this._setHomeSceneFeedback(entityId, 'pending');
@@ -3807,7 +4056,10 @@ export class DwainsLayoutCard extends LitElement {
       activeState,
       supportsToggle ? 'can-toggle' : 'info-only',
       tapToggles ? 'tap-toggles' : '',
+      tileLightsUp(domain) ? 'lights-up' : '',
+      ...this._guardClasses(entityId),
     ].filter(Boolean).join(' ');
+    const graph = this._renderSensorGraph(state);
 
     return html`
       <article
@@ -3855,9 +4107,10 @@ export class DwainsLayoutCard extends LitElement {
         </div>
         <div class="favorite-body" aria-hidden="true">
           <div class="favorite-name">${name}</div>
-          <div class="favorite-state">${formattedState}</div>
+          <div class="favorite-state">${this._guardStatus(entityId, formattedState)}</div>
           ${areaName ? html`<div class="favorite-area">${areaName}</div>` : nothing}
         </div>
+        ${graph}
       </article>
     `;
   }
@@ -4029,6 +4282,7 @@ export class DwainsLayoutCard extends LitElement {
       await this._sendDeviceCommand(entityId, command);
       return;
     }
+    if (!this._mayControl(entityId, 'toggle')) return;
     const affectedEntityIds = [entityId];
 
     try {
@@ -4054,7 +4308,7 @@ export class DwainsLayoutCard extends LitElement {
     if (!this._selectedArea) return nothing;
 
     const area = this.config?.areas?.find(a => a.area_id === this._selectedArea);
-    if (!area) return this._renderAreaNotFound();
+    if (!area || getViewerHiddenAreaIdSet(this.config).has(area.area_id)) return this._renderAreaNotFound();
 
     const visibleAreaEntities = this._getFilteredAreaEntities(this._selectedArea);
     // The cards of the room page can leave out power and energy sensors; the
@@ -5943,9 +6197,11 @@ export class DwainsLayoutCard extends LitElement {
     return html`
       <div class="mobile-entity-replacement-card" data-entity=${entityId}>
         <dwains-dashboard-next-card-host
+          ?inert=${isCardGuarded(this.hass, this.config?.settings, entityId)}
           .hass=${this.hass}
           .config=${cardConfig}
         ></dwains-dashboard-next-card-host>
+        ${renderCardGuard(this, this.hass, this.config?.settings, entityId)}
       </div>
     `;
   }
@@ -5984,6 +6240,8 @@ export class DwainsLayoutCard extends LitElement {
       active ? 'is-active' : 'is-off',
       isHiddenAsUnavailable(state) ? 'is-unavailable' : '',
       tapToggles ? 'tap-toggles' : '',
+      tileLightsUp(domain) ? 'lights-up' : '',
+      ...this._guardClasses(entity.entity_id),
     ].join(' ');
 
     return html`
@@ -6018,9 +6276,38 @@ export class DwainsLayoutCard extends LitElement {
         <div class="mobile-entity-content" aria-hidden="true">
           ${deviceLabel ? html`<div class="mobile-entity-meta">${deviceLabel}</div>` : nothing}
           <div class="mobile-entity-name">${name}</div>
-          <div class="mobile-entity-status">${statusText}</div>
+          <div class="mobile-entity-status">${this._guardStatus(entity.entity_id, statusText)}</div>
         </div>
+        ${this._renderSensorGraph(state)}
       </article>
+    `;
+  }
+
+  /** Classes of a tile that is protected, or that waits for its second tap. */
+  private _guardClasses(entityId: string): string[] {
+    const guard = entityGuard(this.config?.settings, entityId, this._childLocked(), this.hass?.states);
+    if (guard === 'none') return [];
+    return [`guard-${guard}`, ...(confirmGate.isArmed(entityId) ? ['guard-armed'] : [])];
+  }
+
+  private _guardStatus(entityId: string, status: string): string {
+    return confirmGate.isArmed(entityId) ? this._t('guard.tap_again') : status;
+  }
+
+  private _sensorGraphs(): boolean {
+    return this.config?.settings?.sensor_graphs === true;
+  }
+
+  /** The last 24 hours of a numeric sensor, as a line at the bottom of its tile. */
+  private _renderSensorGraph(state: HassEntity) {
+    if (!this._sensorGraphs() || !hasSensorGraph(state)) return nothing;
+    const paths = sensorSparkline(this.hass, state.entity_id);
+    if (!paths) return nothing;
+    return html`
+      <svg class="tile-graph" viewBox="0 0 ${SPARKLINE_WIDTH} ${SPARKLINE_HEIGHT}" preserveAspectRatio="none" aria-hidden="true">
+        <path class="tile-graph-area" d=${paths.area}></path>
+        <path class="tile-graph-line" d=${paths.line} vector-effect="non-scaling-stroke"></path>
+      </svg>
     `;
   }
 
@@ -6063,6 +6350,7 @@ export class DwainsLayoutCard extends LitElement {
       this._showMoreInfo(entityId);
       return;
     }
+    if (!this._mayControl(entityId, 'toggle')) return;
     await this._toggleOnOffEntity(state, entityId.split('.')[0] || '');
   }
 
@@ -6244,6 +6532,7 @@ export class DwainsLayoutCard extends LitElement {
 
   private async _handleMobileEntityToggle(event: Event, state: any, domain: string): Promise<void> {
     event.stopPropagation();
+    if (!this._mayControl(state?.entity_id, 'toggle')) return;
     await this._toggleOnOffEntity(state, domain);
   }
 
@@ -6274,6 +6563,11 @@ export class DwainsLayoutCard extends LitElement {
     const entityId = state?.entity_id;
     const option = target?.value;
     if (!entityId || option === undefined) return;
+    if (!this._mayControl(entityId, option)) {
+      // Back to what it was until it is confirmed.
+      if (target) target.value = String(state.state);
+      return;
+    }
 
     this._setOptimisticEntityState(entityId, option);
 
@@ -6290,6 +6584,8 @@ export class DwainsLayoutCard extends LitElement {
   }
 
   private async _sendDeviceCommand(entityId: string, command: DeviceCommand): Promise<void> {
+    // Stopping a cover is always allowed right away.
+    if (command !== 'stop_cover' && !this._mayControl(entityId, command)) return;
     try {
       if (await this._deviceCommands.send(this.hass, command, [entityId])) {
         this._showToast(this._t('action.command_sent'));
@@ -6303,7 +6599,7 @@ export class DwainsLayoutCard extends LitElement {
   private async _handleMobileSceneAction(event: Event, state: any): Promise<void> {
     event.stopPropagation();
     const entityId = state?.entity_id;
-    if (!entityId) return;
+    if (!entityId || !this._mayControl(entityId, 'activate')) return;
 
     try {
       await this.hass.callService('scene', 'turn_on', { entity_id: entityId });
@@ -6342,19 +6638,21 @@ export class DwainsLayoutCard extends LitElement {
   private async _confirmMasterActionIfNeeded(
     domain: string,
     turnOn: boolean,
-    entityCount: number,
+    entityIds: readonly string[],
     areaId: string
   ): Promise<boolean> {
     const normalizedDomain = normalizeMasterActionConfirmationDomain(domain);
     if (!normalizedDomain) return true;
     const action = normalizedDomain === 'lock' && turnOn ? 'unlock' : 'turn_on';
-    if (!roomActionNeedsConfirmation(action, masterActionConfirmationEnabled(this.config?.settings, normalizedDomain))) return true;
+    const settings = this.config?.settings;
+    const asks = masterActionConfirmationEnabled(settings, normalizedDomain) || groupNeedsConfirmation(settings, entityIds, this.hass?.states);
+    if (!roomActionNeedsConfirmation(action, asks)) return true;
 
     const actionLabel = this._masterActionLabel(normalizedDomain, turnOn);
     return this._showConfirmation(
       actionLabel,
       this._t('action.confirm_master_action', {
-        count: entityCount,
+        count: entityIds.length,
         area: this._areaDisplayName(areaId),
       }),
       {
@@ -6370,10 +6668,13 @@ export class DwainsLayoutCard extends LitElement {
     domain: string
   ): Promise<void> {
     if (!entities.length) return;
+    const allowed = new Set(this._controllableIds(entities.map(entity => entity.entity_id)));
+    entities = entities.filter(entity => allowed.has(entity.entity_id));
+    if (!entities.length) return;
     const confirmed = await this._confirmMasterActionIfNeeded(
       domain,
       turnOn,
-      entities.length,
+      entities.map(entity => entity.entity_id),
       this._selectedArea || ''
     );
     if (!confirmed) return;
@@ -6565,7 +6866,7 @@ export class DwainsLayoutCard extends LitElement {
   private _getWeatherEntity() {
     if (this.config?.settings?.weather_entity_id) {
       const chosen = this.hass.states[this.config.settings.weather_entity_id];
-      if (chosen && !getEntityRegistry(this.hass)[chosen.entity_id]?.hidden_by) {
+      if (chosen && !getEntityRegistry(this.hass)[chosen.entity_id]?.hidden_by && !isHiddenForViewer(this.hass, this.config, chosen.entity_id)) {
         return chosen;
       }
     }
@@ -6573,7 +6874,8 @@ export class DwainsLayoutCard extends LitElement {
     // Fallback to first visible weather entity
     return getDomainStates(this.hass.states, 'weather').find(state =>
       state.entity_id.startsWith('weather.') &&
-      !getEntityRegistry(this.hass)[state.entity_id]?.hidden_by
+      !getEntityRegistry(this.hass)[state.entity_id]?.hidden_by &&
+      !isHiddenForViewer(this.hass, this.config, state.entity_id)
     );
   }
 
@@ -6585,7 +6887,7 @@ export class DwainsLayoutCard extends LitElement {
     }
 
     const chosen = this.hass.states[configuredAlarmId];
-    if (chosen && !getEntityRegistry(this.hass)[chosen.entity_id]?.hidden_by) {
+    if (chosen && !getEntityRegistry(this.hass)[chosen.entity_id]?.hidden_by && !isHiddenForViewer(this.hass, this.config, configuredAlarmId)) {
       return chosen;
     }
 
@@ -6695,6 +6997,7 @@ export class DwainsLayoutCard extends LitElement {
     let entities = this._getAreaEntities(areaId);
 
     entities = entities.filter(entity => {
+      if (isHiddenForViewer(this.hass, this.config, entity.entity_id)) return false;
       const registry = getEntityRegistry(this.hass)[entity.entity_id];
       return !(registry?.hidden_by || registry?.entity_category === 'diagnostic' || registry?.entity_category === 'config');
     });
@@ -7063,7 +7366,15 @@ export class DwainsLayoutCard extends LitElement {
     if (!state) return nothing;
 
     return html`
-      <dwains-dashboard-next-tile-host class="favorite-tile-wrapper" .hass=${this.hass} entity="${entityId}"></dwains-dashboard-next-tile-host>
+      <div class="favorite-tile-cell">
+        <dwains-dashboard-next-tile-host
+          class="favorite-tile-wrapper"
+          ?inert=${isCardGuarded(this.hass, this.config?.settings, entityId)}
+          .hass=${this.hass}
+          entity="${entityId}"
+        ></dwains-dashboard-next-tile-host>
+        ${renderCardGuard(this, this.hass, this.config?.settings, entityId)}
+      </div>
     `;
   }
 
@@ -7245,8 +7556,105 @@ export class DwainsLayoutCard extends LitElement {
   }
 
   private _showMoreInfo(entityId: string) {
+    // The details can control the entity as well, so a locked one stays closed.
+    if (entityGuard(this.config?.settings, entityId, this._childLocked(), this.hass?.states) === 'locked') {
+      this._showToast(this._t('child_lock.blocked'));
+      return;
+    }
     fireEvent(this, 'hass-more-info', { entityId });
   }
+
+  // ---- First-run setup ---------------------------------------------------------
+
+  /** Open the setup by itself on a new dashboard, once per session. */
+  private _offerSetup(): void {
+    if (this._setupOffered || this._selectedView !== 'home' || !this.hass?.user?.is_admin || !this._canManageDashboard()) return;
+    if (!this.config?.areas || !isFreshDashboard(this.config)) return;
+    this._setupOffered = true;
+    void this._offerSetupWhenStored();
+  }
+
+  /**
+   * Only for a dashboard whose settings can be saved: not for one in YAML, and
+   * not for this card on a dashboard that someone built by hand.
+   */
+  private async _offerSetupWhenStored(): Promise<void> {
+    const urlPath = this._getDashboardUrlPath();
+    const panel = (this.hass as any).panels?.[urlPath || 'lovelace'];
+    if (panel?.config?.mode === 'yaml' || this._setupSkippedHere()) return;
+    try {
+      const stored = await this.hass.callWS<any>({ type: 'lovelace/config', ...(urlPath ? { url_path: urlPath } : {}) });
+      if (!canStoreSetup(stored) || !isFreshDashboard(stored.strategy)) return;
+    } catch {
+      return;
+    }
+    if (this.isConnected && this._selectedView === 'home') this._openSetup();
+  }
+
+  private _setupSkippedHere(): boolean {
+    try {
+      return window.localStorage.getItem(`dd-next-setup-skipped:${this._dashSegment()}`) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  /** Also on this device, in case it can not be saved on the dashboard. */
+  private _rememberSetupSkipped(): void {
+    try {
+      window.localStorage.setItem(`dd-next-setup-skipped:${this._dashSegment()}`, '1');
+    } catch {
+      // Private mode: it is saved on the dashboard as well.
+    }
+  }
+
+  private _openSetup = (): void => {
+    const settings = this.config.settings || {};
+    const choices: SetupChoices = {
+      hiddenAreas: [...(this.config.areas_display?.hidden || [])],
+      ...(settings.weather_entity_id ? { weather: settings.weather_entity_id } : {}),
+      ...(settings.alarm_entity_id ? { alarm: settings.alarm_entity_id } : {}),
+      calendars: [...(settings.calendars || [])],
+      favorites: [...(this.config.favorites || [])],
+      ...(settings.tile_active_style ? { tileStyle: settings.tile_active_style } : {}),
+      tapToggles: settings.tile_tap_action === 'toggle',
+      sensorGraphs: settings.sensor_graphs === true,
+    };
+    const areas = this._visibleSortedAreas(
+      this.config.areas || [],
+      this._setupAreasDisplay(this.config.areas_display),
+      ddLocale(this.hass)
+    );
+    showSetupDialog(this, {
+      areas,
+      initial: choices,
+      dashSegment: this._dashSegment(),
+      onFinish: picked => this._saveSetup(strategy => applySetup(strategy, picked, choices)),
+      // Skipping is remembered too, so the setup does not come back every time.
+      onSkip: () => {
+        this._rememberSetupSkipped();
+        void this._saveSetup(strategy => ({
+          ...strategy,
+          settings: { ...(strategy.settings || {}), setup_done: true },
+        })).catch(() => undefined);
+      },
+    });
+  };
+
+  /** The order of the areas with every area shown. */
+  private _setupAreasDisplay = memoizeOne((display: DwainsDashboardConfig['areas_display']) => ({ ...display, hidden: [] }));
+
+  private async _saveSetup(change: (strategy: Record<string, any>) => Record<string, any>): Promise<void> {
+    const saved = await updateStoredDashboardStrategy(this.hass, this._getDashboardUrlPath(), strategy => change(strategy ?? {}));
+    if (saved?.strategy) this._applyStoredSettings(saved.strategy);
+  }
+
+  private _handleOpenSetupEvent = (): void => {
+    if (!this._canManageDashboard() || !this._canLeaveSettings(this._handleOpenSetupEvent)) return;
+    this._clearSettingsEditState();
+    this._selectView('home');
+    this._openSetup();
+  };
 
   private _syncSettingsEditor(): void {
     const editor = this.renderRoot?.querySelector('dwains-dashboard-next-strategy-editor') as any;
@@ -7261,7 +7669,8 @@ export class DwainsLayoutCard extends LitElement {
     if (!this._settingsEditorInitialized) {
       this._settingsEditorInitialized = true;
       this._settingsBaseline = this._pendingSettingsDraft?.baseline ?? structuredClone(settingsEditorConfig(this.config));
-      void editor.setConfig({ ...this.config, ...this._pendingSettingsDraft?.edited });
+      // The settings show everything, also what this user may not see on the dashboard.
+      void editor.setConfig({ ...this.config, viewer: undefined, ...this._pendingSettingsDraft?.edited });
     }
   }
 
@@ -7335,7 +7744,8 @@ export class DwainsLayoutCard extends LitElement {
 
   private _applyStoredSettings(strategy: Record<string, unknown>): void {
     const { areas, devices, entities, floors } = this.config;
-    this.config = { ...persistableConfig(strategy), areas, devices, entities, floors };
+    const next: DwainsDashboardConfig = { ...persistableConfig(strategy), areas, devices, entities, floors };
+    this.config = configForViewer(next, this.hass?.user?.id);
   }
 
   private _renderSettingsView(): TemplateResult {
@@ -7789,7 +8199,9 @@ export class DwainsLayoutCard extends LitElement {
    */
   private _areaThermostatEntityId(entities: EntityConfig[]): string | undefined {
     if (this.config?.settings?.show_area_thermostat === false) return undefined;
-    return pickAreaThermostatEntityId(entities.map(entity => entity.entity_id), this.hass.states);
+    const entityId = pickAreaThermostatEntityId(entities.map(entity => entity.entity_id), this.hass.states);
+    // A protected thermostat is controlled from its tile, which asks first.
+    return entityId && entityGuard(this.config?.settings, entityId, this._childLocked(), this.hass?.states) === 'none' ? entityId : undefined;
   }
 
   private _openAreaClimateControls(areaId: string, climates: EntityConfig[]): void {
@@ -7821,9 +8233,11 @@ export class DwainsLayoutCard extends LitElement {
 
     this._pendingAreaLightActions.add(areaId);
     try {
-      const confirmed = await this._confirmMasterActionIfNeeded('light', turnOn, lights.length, areaId);
+      const confirmed = await this._confirmMasterActionIfNeeded('light', turnOn, lights.map(entity => entity.entity_id), areaId);
       if (!confirmed) return;
-      entityIds = lights.map(e => e.entity_id).filter(entityId => isEntityActionAvailable(this.hass.states[entityId]));
+      entityIds = this._controllableIds(
+        lights.map(e => e.entity_id).filter(entityId => isEntityActionAvailable(this.hass.states[entityId]))
+      );
       if (!entityIds.length) return;
 
       // The badge goes away when the last light turns off.
@@ -7851,11 +8265,13 @@ export class DwainsLayoutCard extends LitElement {
     if (switches.length === 0) return;
 
     const allOff = this._areAllEntitiesOff(switches, 'switch');
-    const confirmed = await this._confirmMasterActionIfNeeded('switch', allOff, switches.length, areaId);
+    const confirmed = await this._confirmMasterActionIfNeeded('switch', allOff, switches.map(entity => entity.entity_id), areaId);
     if (!confirmed) return;
 
     const service = allOff ? 'turn_on' : 'turn_off';
-    const entityIds = switches.map(e => e.entity_id).filter(entityId => isEntityActionAvailable(this.hass.states[entityId]));
+    const entityIds = this._controllableIds(
+      switches.map(e => e.entity_id).filter(entityId => isEntityActionAvailable(this.hass.states[entityId]))
+    );
     if (!entityIds.length) return;
 
     this._setOptimisticEntityStates(entityIds, allOff ? 'on' : 'off');
@@ -7879,10 +8295,12 @@ export class DwainsLayoutCard extends LitElement {
     if (fans.length === 0) return;
 
     const allOff = this._areAllEntitiesOff(fans, 'fan');
-    const confirmed = await this._confirmMasterActionIfNeeded('fan', allOff, fans.length, areaId);
+    const confirmed = await this._confirmMasterActionIfNeeded('fan', allOff, fans.map(entity => entity.entity_id), areaId);
     if (!confirmed) return;
     const service = allOff ? 'turn_on' : 'turn_off';
-    const entityIds = fans.map(entity => entity.entity_id).filter(entityId => isEntityActionAvailable(this.hass.states[entityId]));
+    const entityIds = this._controllableIds(
+      fans.map(entity => entity.entity_id).filter(entityId => isEntityActionAvailable(this.hass.states[entityId]))
+    );
     if (!entityIds.length) return;
 
     this._setOptimisticEntityStates(entityIds, allOff ? 'on' : 'off');
@@ -7903,13 +8321,13 @@ export class DwainsLayoutCard extends LitElement {
     if (this._pendingAreaCoverActions.has(requestKey)) return;
     const entities = this._getFilteredAreaEntities(areaId);
     const command = open ? 'open_cover' : 'close_cover';
-    const ids = selectAreaCovers(entities, this.hass.states, groupKey).map(entity => entity.entity_id)
-      .filter(entityId => this._deviceCommands.canSend(this.hass.states[entityId], command));
+    const ids = this._controllableIds(selectAreaCovers(entities, this.hass.states, groupKey).map(entity => entity.entity_id)
+      .filter(entityId => this._deviceCommands.canSend(this.hass.states[entityId], command)));
     if (!ids.length) return;
 
     this._pendingAreaCoverActions = new Set([...this._pendingAreaCoverActions, requestKey]);
     try {
-      const confirmed = await this._confirmMasterActionIfNeeded('cover', open, ids.length, areaId);
+      const confirmed = await this._confirmMasterActionIfNeeded('cover', open, ids, areaId);
       if (!confirmed) return;
       if (await this._deviceCommands.send(this.hass, command, ids)) this._showToast(this._t('action.command_sent'));
     } catch (err) {

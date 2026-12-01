@@ -1,5 +1,6 @@
 // Registry data is loaded live by the editor and must never be written back.
-export const LIVE_DATA_KEYS = ['areas', 'devices', 'entities', 'floors'] as const;
+// `viewer` is worked out for the current user and would hide things from others.
+export const LIVE_DATA_KEYS = ['areas', 'devices', 'entities', 'floors', 'viewer'] as const;
 
 // Keep every stored dashboard option, including keys the editor does not
 // manage itself (blueprint pages, Home custom cards, future options).
