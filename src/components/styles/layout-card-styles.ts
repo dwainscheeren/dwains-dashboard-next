@@ -3591,7 +3591,7 @@ export const layoutCardStyles = css`
       position: relative;
     }
 
-    .mobile-entity-replacement-card dwains-dashboard-next-card-host {
+    :is(.mobile-entity-replacement-card, .favorite-replacement-card) dwains-dashboard-next-card-host {
       display: block;
       width: 100%;
     }

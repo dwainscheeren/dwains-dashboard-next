@@ -4,7 +4,7 @@ import { ifDefined } from 'lit/directives/if-defined.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import type { HomeAssistant } from '../types/home-assistant';
-import type { AreaConfig, DwainsDashboardConfig, EntityConfig, HomeInformationCardKey, HomeSectionKey } from '../types/strategy';
+import type { AreaConfig, DwainsDashboardConfig, EntityCardSurface, EntityConfig, HomeInformationCardKey, HomeSectionKey, LovelaceCardConfig } from '../types/strategy';
 import {
   UNGROUPED,
   buildRail,
@@ -27,6 +27,7 @@ import {
 import type { SortOrders } from '../utils/sortable';
 import { editModeStyles } from './styles/edit-mode-styles';
 import { showLoadedDialog } from './utils/load-later';
+import { entityCardReplacement, setEntityCardReplacement } from '../utils/entity-card-replacements';
 import { SortDrag, type ActiveDrag, type SortDrop } from './utils/sort-drag';
 
 // The edit mode of Home and of a room: tiles move, so you see that you can
@@ -61,7 +62,7 @@ export interface EditorHost {
   store(from: DwainsDashboardConfig, to: DwainsDashboardConfig): void;
   confirm(title: string, message: string, confirmLabel: string): Promise<boolean>;
   openSettings(page: string): void;
-  addCard(name: string, onAdd: (card: any) => void): void;
+  addCard(name: string, onAdd: (card: LovelaceCardConfig) => void, entityId?: string): void;
   editCard(card: any, name: string, onSave: (card: any) => void): void;
   entityName(entityId: string): string;
 
@@ -112,6 +113,7 @@ interface ItemOptions {
   wide?: boolean | undefined;
   onWide?: () => void;
   onEdit?: () => void;
+  cardActions?: unknown;
   /** A suggestion that is not chosen yet: the button keeps it, and it can not be moved. */
   onKeep?: () => void;
 }
@@ -281,6 +283,7 @@ export class LayoutEditor {
               title=${this._t('common.edit')} aria-label=${this._t('action.entity_action', { action: this._t('common.edit'), name: label })}
               @click=${options.onEdit}><ha-icon icon="mdi:pencil"></ha-icon></button>
           ` : nothing}
+          ${options.cardActions || nothing}
           ${options.onWide ? html`
             <button class="sort-badge size" type="button" data-sort-ignore aria-pressed=${options.wide ? 'true' : 'false'}
               title=${this._t('edit.wide_named', { name: label })} aria-label=${this._t('edit.wide_named', { name: label })}
@@ -427,6 +430,7 @@ export class LayoutEditor {
         ${repeat(favorites, id => id, (id, index) => this._item({
           kind: 'favorite', id, index, label: host.entityName(id), content: host.favoriteCard(id),
           onRemove: () => this._change(edit.removeFavorite(host.config, id)),
+          cardActions: this._entityCardActions('favorites', id),
           ...this._wide('favorites', id),
         }))}
         ${repeat(suggested, id => id, (id, index) => this._item({
@@ -435,6 +439,40 @@ export class LayoutEditor {
         }))}
         ${this._addTile(this._t('setup.add_favorite'), () => this._pickFavorites())}
       </div>
+    `;
+  }
+
+  private _entityCardActions(surface: EntityCardSurface, entityId: string) {
+    const host = this._host;
+    const name = host.entityName(entityId);
+    const replacement = entityCardReplacement(host.config, surface, entityId);
+    const save = (card?: LovelaceCardConfig) =>
+      this._change(setEntityCardReplacement(host.config, surface, entityId, card));
+    const choose = () => host.addCard(name, save, entityId);
+    const label = this._t('edit.replace_card_named', { name });
+    if (!replacement) return html`
+      <button class="sort-badge replace" type="button" data-sort-ignore
+        title=${label} aria-label=${label} @click=${choose}>
+        <ha-icon icon="mdi:card-bulleted-outline" aria-hidden="true"></ha-icon>
+      </button>
+    `;
+    return html`
+      <ha-dropdown class="sort-card-menu" data-sort-ignore placement="bottom-end"
+        @wa-select=${(event: CustomEvent<{ item?: { value?: string } }>) => {
+          switch (event.detail.item?.value) {
+            case 'edit': host.editCard(replacement, name, save); break;
+            case 'replace': choose(); break;
+            case 'restore': save(); break;
+          }
+        }}>
+        <button class="sort-badge replace" type="button" slot="trigger"
+          title=${label} aria-label=${label}>
+          <ha-icon icon="mdi:card-bulleted-outline" aria-hidden="true"></ha-icon>
+        </button>
+        <ha-dropdown-item value="edit">${this._t('common.edit')}</ha-dropdown-item>
+        <ha-dropdown-item value="replace">${this._t('edit.replace_card')}</ha-dropdown-item>
+        <ha-dropdown-item value="restore">${this._t('edit.restore_card')}</ha-dropdown-item>
+      </ha-dropdown>
     `;
   }
 
@@ -722,6 +760,7 @@ export class LayoutEditor {
           return this._item({
             kind: `tile:${group}`, id, index, label: host.entityName(item.entityId), content: host.entityCard(area, entity),
             hides: true, hidden: item.hidden,
+            cardActions: this._entityCardActions('rooms', item.entityId),
             onRemove: () => this._patchArea(area.area_id, host.toggleEntityPatch(area.area_id, item.entityId)),
           });
         })}

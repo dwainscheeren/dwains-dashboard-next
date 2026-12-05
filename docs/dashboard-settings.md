@@ -92,6 +92,20 @@ Choose which people are shown in Dwains Dashboard.
 
 ## Areas
 
+### Air advice
+
+Turn on **Air advice** in **Dashboard settings > Areas**. It is off by default. Home shows rooms with current advice, and room pages show the advice and available measurements. Disable it for an individual room in its settings. Areas marked as outdoor climate areas are skipped.
+
+Expand **Room sensors** in the room settings to override the automatic CO₂, humidity or temperature sensor. Sensors can be from any brand as long as Home Assistant exposes the reading. With multiple automatic candidates, set the room's temperature and humidity sensors in Home Assistant or select specific sensors in DD Next.
+
+- At 1200 ppm CO₂ or above, DD Next suggests airing the room.
+- At 65% relative humidity or above, DD Next shows high humidity. It suggests airing to dry the room when indoor temperature and the dashboard's weather entity show that the outside air is sufficiently drier.
+- At 26 °C or above, DD Next can suggest airing to cool the room if it is at least 2 °C cooler outside. These are dashboard rules of thumb.
+
+When a supported SmartHomeShop release exposes an air advice sensor for a room linked to the same Home Assistant area, DD Next shows its advice automatically. If there are multiple advice sensors, choose one in the room settings. The course of an airing, shared window advice and supported actions come from the integration. If its advice becomes unavailable, DD Next uses the room's available measurements for basic advice. Set up SmartHomeShop notifications and the floor plan in the SmartHomeShop panel.
+
+### Room display
+
 Configure:
 
 - Visible areas

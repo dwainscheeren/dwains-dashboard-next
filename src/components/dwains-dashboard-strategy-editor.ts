@@ -25,7 +25,7 @@ import memoizeOne from "memoize-one";
 import { customElement, property, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { HassEntity, HomeAssistant } from "../types/home-assistant";
-import type { AreaCustomCard, AreaEntityLayout, AreaSortMode, DeviceConfig, DwainsDashboardConfig, DwainsDashboardSettings, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, LovelaceCardConfig, MasterActionConfirmationDomain } from "../types/strategy";
+import type { AirAdviceAreaOptions, AreaCustomCard, AreaEntityLayout, AreaSortMode, DeviceConfig, DwainsDashboardConfig, DwainsDashboardSettings, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, LovelaceCardConfig, MasterActionConfirmationDomain } from "../types/strategy";
 import { rememberSettingsPage, restoreSettingsPage } from "../utils/settings-page-memory";
 import { openReplacementManager } from "./dwains-replacement-manager-dialog";
 import {
@@ -46,6 +46,8 @@ import {
   isConfigEntityInArea,
   resolveStatusEntityAreaId,
 } from "../utils/entity-lookups";
+import { AIR_SENSOR_METRICS, airMeasurementArea, isAirMeasurement, isSmartHomeShopAdvice, smartHomeShopAdviceArea } from "../utils/air-advice";
+import { getDomainStates } from "../utils/state-index";
 import { isAreaNowPlayingEnabled } from "../utils/now-playing";
 import { tileTapAction, type TileTapAction } from "../utils/tile-tap";
 import { withAreaShowEnergySensors, withHideEnergySensors } from "../utils/area-energy-sensors";
@@ -1920,6 +1922,17 @@ export class DwainsDashboardStrategyEditor extends LitElement {
               this._toggleHideEnergySensors
             )}
             ${this._renderToggleSetting(
+              "mdi:weather-windy",
+              this._t('air.title'),
+              this._t('air.settings_help'),
+              this._config?.settings?.air_advice_enabled === true,
+              (event: Event) => {
+                if (!this._config) return;
+                const enabled = (event.currentTarget as HTMLElement & { checked: boolean }).checked;
+                this._fireConfigChanged({ ...this._config, settings: { ...this._config.settings, air_advice_enabled: enabled } });
+              }
+            )}
+            ${this._renderToggleSetting(
               "mdi:thermostat",
               this._t('thermostat.setting_label'),
               this._t('thermostat.setting_description'),
@@ -2239,6 +2252,75 @@ export class DwainsDashboardStrategyEditor extends LitElement {
     `;
   }
 
+  private _setRoomAirAdvice(areaId: string, patch: Partial<AirAdviceAreaOptions>): void {
+    if (!this._config) return;
+    const previous = this._config.areas_options?.[areaId] || {};
+    this._fireConfigChanged({
+      ...this._config,
+      areas_options: {
+        ...this._config.areas_options,
+        [areaId]: { ...previous, air_advice: { ...previous.air_advice, ...patch } },
+      },
+    });
+  }
+
+  private _renderRoomAirAdviceSettings(areaId: string) {
+    const hass = this.hass;
+    const config = this._config;
+    if (!hass || !config || config.settings?.air_advice_enabled !== true) return nothing;
+    const options = config.areas_options?.[areaId]?.air_advice;
+    const candidates = getDomainStates(hass.states, 'sensor').filter(state =>
+      isSmartHomeShopAdvice(state, hass) && smartHomeShopAdviceArea(state, hass, config) === areaId
+    );
+    return html`
+      <section class="dd-settings-list dd-settings-list-spaced">
+        ${this._renderToggleSetting(
+          'mdi:weather-windy', this._t('air.title'), this._t('air.room_help'), options?.enabled !== false,
+          (event: Event) => this._setRoomAirAdvice(areaId, { enabled: (event.currentTarget as HTMLElement & { checked: boolean }).checked })
+        )}
+        ${options?.enabled !== false ? html`
+          <details class="air-advice-room-settings">
+            <summary>${this._t('air.sensors')}</summary>
+            ${AIR_SENSOR_METRICS.map(metric => html`
+              <div class="air-advice-picker">
+                <strong>${this._t(`air.metric_${metric}`)}</strong>
+                <dwains-dashboard-next-entity-list
+                  .hass=${hass}
+                  .value=${options?.[metric] ? [options[metric]!] : []}
+                  .entityFilter=${(state: HassEntity) => isAirMeasurement(state, metric, true)}
+                  .priority=${(state: HassEntity) => airMeasurementArea(hass, config, state.entity_id) === areaId}
+                  .emptyText=${this._t('air.auto_sensor')}
+                  .addLabel=${this._t('air.choose_sensor')}
+                  single
+                  @dd-entities-changed=${(event: CustomEvent<{ value: string[] }>) => this._setRoomAirAdvice(areaId, { [metric]: event.detail.value[0] })}
+                ></dwains-dashboard-next-entity-list>
+              </div>
+            `)}
+            ${candidates.length > 1 || options?.shop_entity ? html`
+              <div class="air-advice-picker">
+                <strong>${this._t('air.shop_source')}</strong>
+                <dwains-dashboard-next-entity-list
+                  .hass=${hass}
+                  .value=${options?.shop_entity ? [options.shop_entity] : []}
+                  .entityFilter=${(state: HassEntity) => candidates.some(candidate => candidate.entity_id === state.entity_id)}
+                  .emptyText=${candidates.length > 1 ? this._t('air.shop_choose') : ''}
+                  single
+                  @dd-entities-changed=${(event: CustomEvent<{ value: string[] }>) => this._setRoomAirAdvice(areaId, { shop_entity: event.detail.value[0] })}
+                ></dwains-dashboard-next-entity-list>
+              </div>
+            ` : nothing}
+            ${!candidates.length ? html`
+              <div class="air-advice-picker air-advice-shop">
+                <p>${this._t('air.shop_help')}</p>
+                <a target="_blank" rel="noopener noreferrer" href="https://smarthomeshop.io/en/products/ultimatesensor">${this._t('air.shop_link')}</a>
+              </div>
+            ` : nothing}
+          </details>
+        ` : nothing}
+      </section>
+    `;
+  }
+
   private _renderAreaEditor() {
     if (!this.hass || !this._config || !this._area) {
       return nothing;
@@ -2302,6 +2384,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
           </div>
         </div>
 
+        ${this._renderRoomAirAdviceSettings(area.area_id)}
         ${customCards.length || this._draggedAreaCustomCardId ? html`
           <section class="area-custom-cards-settings">
             <div class="area-entity-layout-copy">
@@ -7829,6 +7912,13 @@ export class DwainsDashboardStrategyEditor extends LitElement {
           transition: none;
         }
       }
+
+      .air-advice-room-settings { padding: 8px 12px 12px; }
+      .air-advice-room-settings summary { cursor: pointer; min-height: 44px; }
+      .air-advice-room-settings summary:focus-visible { outline: 2px solid var(--primary-color); }
+      .air-advice-picker { display: grid; gap: 6px; margin-block: 0 16px; }
+      .air-advice-shop p { margin: 0; color: var(--secondary-text-color); }
+      .air-advice-shop a { color: var(--primary-color); justify-self: start; }
 
       .entity-picker,
       .weather-picker,

@@ -44,6 +44,10 @@ In `heat_cool` mode with a low and high target, or when the thermostat has no si
 
 Areas with several climate entities keep the climate quick control, which opens a list of all climate entities. The thermostat can be turned off in **Dashboard settings > Areas > Show thermostat in the room header**.
 
+## Air advice
+
+Turn on [Air advice](dashboard-settings.html#air-advice) to see current readings and advice on room pages. Tap a room's advice on Home to open its details.
+
 ## Favorites
 
 The favorites that belong to the area are shown as a **Favorites** group at the top of the page, above the other groups. Tap the heading to fold or unfold it; the choice is remembered on this device. Turn the group off in **Dashboard settings > Areas > Show favorites on room pages**, and pick favorites in **Dashboard settings > Favorites**.

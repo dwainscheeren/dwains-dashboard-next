@@ -85,7 +85,8 @@ export const editModeStyles = css`
   }
 
   /* ---- Sections ---- */
-  .home-view.edit-view {
+  .home-view.edit-view,
+  .edit-room {
     padding-bottom: 110px;
   }
 
@@ -501,6 +502,22 @@ export const editModeStyles = css`
     color: var(--primary-text-color);
   }
 
+  .sort-badge.replace,
+  .sort-card-menu {
+    position: absolute;
+    top: -17px;
+    inset-inline-end: -17px;
+    z-index: 6;
+    color: var(--primary-text-color);
+  }
+
+  .sort-card-menu .sort-badge.replace {
+    position: relative;
+    top: auto;
+    inset-inline-end: auto;
+  }
+
+  .sort-badge.replace::before,
   .sort-badge.size::before,
   .sort-badge.pencil::before {
     background: var(--card-background-color);
@@ -525,6 +542,7 @@ export const editModeStyles = css`
     animation: none;
   }
 
+  .sort-ghost .sort-card-menu,
   .sort-ghost .sort-badge,
   .sort-ghost .edit-hide {
     display: none;

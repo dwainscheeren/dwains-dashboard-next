@@ -12,6 +12,7 @@ export interface CardEditorDialogParams {
   card?: LovelaceCardConfig;
   /** Naam van de ruimte (voor de titel) */
   areaName?: string;
+  entityId?: string;
   /** Callback met de uiteindelijke kaart-config */
   onSave: (card: LovelaceCardConfig) => void;
 }
@@ -344,19 +345,25 @@ export class DwainsCardEditorDialog extends LitElement {
   // zinvolle preview mogelijk → toon alleen het icoon (geen foutkaart).
   private async _seededCard(ctor: any, card: LovelaceCardConfig | undefined): Promise<LovelaceCardConfig | undefined> {
     if (!card?.type) return card;
+    const entityId = this._params?.entityId;
+    const forEntity = (config: LovelaceCardConfig) => {
+      if (!entityId) return config;
+      if ('entities' in config) return { ...config, entities: [entityId] };
+      return 'entity' in config ? { ...config, entity: entityId } : config;
+    };
     try {
       if (typeof ctor?.getStubConfig === "function") {
         const entityIds = Object.keys(this.hass?.states || {});
         const stub = await ctor.getStubConfig(this.hass, entityIds, entityIds);
         if (stub && typeof stub === "object") {
-          return { ...card, ...stub, type: card.type } as LovelaceCardConfig;
+          return forEntity({ ...card, ...stub, type: card.type });
         }
       }
     } catch {
       /* val terug op de eigen preview-config */
     }
     const t = CARD_TYPES.find((x) => x.config.type === card.type);
-    return (t && this._previewConfigFor(t)) || card;
+    return forEntity((t && this._previewConfigFor(t)) || card);
   }
 
   private _previewConfigFor(t: CardType): any | null {

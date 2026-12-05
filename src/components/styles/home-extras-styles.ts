@@ -3,10 +3,28 @@ import { css } from 'lit';
 /** Notices, the child lock and the Today section of the Home page. */
 export const homeExtrasStyles = css`
   /* Tiles made wide in the edit mode: two columns, or a wider card in a row that scrolls. */
-  .home-view .favorite-card-wrapper.wide,
+  .home-view :is(.favorite-card-wrapper, .favorite-replacement-card).wide,
   .home-view .home-camera-card.wide,
   .layout-container.sidebar-collapsed .mobile-area-card.wide {
     grid-column: span 2;
+  }
+
+  .favorite-replacement-card {
+    position: relative;
+    min-width: 0;
+  }
+
+  @media (max-width: 768px) {
+    .home-favorites-section .favorite-replacement-card {
+      flex: 0 0 186px;
+      scroll-snap-align: start;
+    }
+
+    .home-favorites-section.layout-grid .favorite-replacement-card {
+      flex: none;
+      width: 100%;
+      scroll-snap-align: none;
+    }
   }
 
   /* Holding the name of a section starts the edit mode, so it is not text to select. */
@@ -25,11 +43,11 @@ export const homeExtrasStyles = css`
       grid-column: 1 / -1;
     }
 
-    .home-view .home-favorites-section.layout-grid .favorite-card-wrapper.wide {
+    .home-view .home-favorites-section.layout-grid :is(.favorite-card-wrapper, .favorite-replacement-card).wide {
       grid-column: 1 / -1;
     }
 
-    .home-view .home-favorites-section:not(.layout-grid) .favorite-card-wrapper.wide {
+    .home-view .home-favorites-section:not(.layout-grid) :is(.favorite-card-wrapper, .favorite-replacement-card).wide {
       flex-basis: 300px;
     }
 

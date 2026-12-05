@@ -46,6 +46,8 @@ export type MasterActionConfirmationSettings = Partial<Record<MasterActionConfir
 /** How strongly a tile shows that its entity is on. */
 export type TileActiveStyle = 'subtle' | 'tinted' | 'bold';
 
+export type EntityCardSurface = 'rooms' | 'favorites';
+
 /** A doorbell that shows its camera when it rings. */
 export interface DoorbellConfig {
   id: string;
@@ -126,6 +128,8 @@ export interface DwainsDashboardSettings {
   home_information_cards_hidden?: HomeInformationCardKey[];
   /** Areas excluded from the House information climate average. */
   home_climate_excluded_areas?: string[];
+  /** Show room air advice on Home and in rooms. Default off. */
+  air_advice_enabled?: boolean;
   /** Outdoor areas shown in the Outdoor climate card and left out of the indoor average. */
   home_outdoor_climate_areas?: string[];
   /** Order of the house information cards. */
@@ -145,6 +149,8 @@ export interface DwainsDashboardSettings {
   show_area_thermostat?: boolean;
   /** Favorites of the room as a foldable group on the room page. Default on. */
   show_area_favorites?: boolean;
+  /** A manually chosen Lovelace card for one entity, in one dashboard surface. */
+  entity_card_replacements?: Partial<Record<EntityCardSurface, Record<string, LovelaceCardConfig>>>;
   /**
    * Show the Now playing bar on the room pages. When not set, the room pages
    * follow `now_playing_bar === 'all'`.
@@ -208,7 +214,16 @@ export interface HomeCustomCard {
 
 export type AreaEntityLayout = 'grouped' | 'ungrouped';
 
+export interface AirAdviceAreaOptions {
+  enabled?: boolean;
+  co2?: string;
+  humidity?: string;
+  temperature?: string;
+  shop_entity?: string;
+}
+
 export interface AreaOptions {
+  air_advice?: AirAdviceAreaOptions;
   card_size?: 'small' | 'large';
   /** Group generated entity cards by domain, or show one freely ordered list. */
   entity_layout?: AreaEntityLayout;

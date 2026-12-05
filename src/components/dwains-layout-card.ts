@@ -9,9 +9,11 @@ import { live } from 'lit/directives/live.js';
 import memoizeOne from 'memoize-one';
 
 import type { HassEntity, HomeAssistant } from '../types/home-assistant';
-import type { DwainsDashboardConfig, AreaConfig, EntityConfig, AreaData, EntitiesDisplay, HomeCustomCard, HomeInformationCardKey, HomeSectionKey, MasterActionConfirmationDomain } from '../types/strategy';
+import type { DwainsDashboardConfig, AreaConfig, EntityCardSurface, EntityConfig, AreaData, EntitiesDisplay, HomeCustomCard, HomeInformationCardKey, LovelaceCardConfig, HomeSectionKey, MasterActionConfirmationDomain } from '../types/strategy';
 import { getAreaData, clearAreaDataCache } from '../utils/area';
 import { AreaEntityResolver } from '../utils/area-entity-resolver';
+import { AIR_SENSOR_METRICS, buildAirAdvice, homeAirAdvice, isAirAdviceStateChange, type AirAdviceAction, type RoomAirAdvice } from '../utils/air-advice';
+import { airAdviceStyles } from './styles/air-advice-styles';
 import { ManagedSubscription } from '../utils/managed-subscription';
 import { updateStoredDashboardStrategy } from '../utils/dashboard-config-store';
 import {
@@ -57,6 +59,7 @@ import {
 import { getDeviceClassName, getDomainName } from '../utils/domain-names';
 import { filterHiddenDeviceEntities } from '../utils/device-admission';
 import { findReplacementAssignment, resolveEntityCardConfig } from '../utils/blueprint-replacements';
+import { entityCardReplacement } from '../utils/entity-card-replacements';
 import { restrictNonAdminDashboardSettings } from '../utils/security';
 import { configForViewer } from '../utils/viewer-access';
 import {
@@ -649,7 +652,9 @@ export class DwainsLayoutCard extends LitElement {
     };
   }
 
-  static override styles = [layoutCardStyles, layoutControlsStyles, pageHeaderStyles, tileSurfaceStyles, tileActiveStyles, cardGuardStyles, homeExtrasStyles];
+  @state() private _airActionBusy = false;
+
+  static override styles = [airAdviceStyles, layoutCardStyles, layoutControlsStyles, pageHeaderStyles, tileSurfaceStyles, tileActiveStyles, cardGuardStyles, homeExtrasStyles];
 
   connectedCallback() {
     super.connectedCallback();
@@ -1514,6 +1519,11 @@ export class DwainsLayoutCard extends LitElement {
       return hasRelevantStateChange(oldHass.states, newHass.states, isUpdateEntityStateChange);
     }
 
+    const showsAirAdvice = this.config.settings?.air_advice_enabled === true;
+    const airChanged = (oldState?: HassEntity, newState?: HassEntity) => showsAirAdvice
+      && (Boolean(oldState?.entity_id.startsWith('weather.') || newState?.entity_id.startsWith('weather.'))
+        || isAirAdviceStateChange(oldState) || isAirAdviceStateChange(newState));
+
     // The Now playing bar shows media players from every room.
     const nowPlaying = this._nowPlayingShown();
 
@@ -1524,6 +1534,7 @@ export class DwainsLayoutCard extends LitElement {
         !oldState ||
         !newState ||
         areaEntityIds.has(entityId) ||
+        airChanged(oldState, newState) ||
         isUpdateEntityStateChange(entityId, oldState, newState) ||
         (showsHouseStatus && isHomeRelevantStateChange(entityId, oldState, newState, areaEntityIds)) ||
         (nowPlaying && isNowPlayingRelevantStateChange(entityId, oldState, newState))
@@ -1537,6 +1548,7 @@ export class DwainsLayoutCard extends LitElement {
         this._suggestedFavoriteEntities
       );
       return hasRelevantStateChange(oldHass.states, newHass.states, (entityId, oldState, newState) =>
+        airChanged(oldState, newState) ||
         isHomeRelevantStateChange(entityId, oldState, newState, explicitEntityIds) ||
         (nowPlaying && isNowPlayingRelevantStateChange(entityId, oldState, newState))
       );
@@ -2468,9 +2480,149 @@ export class DwainsLayoutCard extends LitElement {
     return html`
       <div class="home-view" @pointerdown=${this._handleHomePointerDown}>
         ${this._renderHomeWelcome()}
+        ${this._renderHomeAirAdvice()}
         ${sections.map(section => this._renderHomeSection(section))}
       </div>
     `;
+  }
+
+  private _buildAirAdvice = memoizeOne(buildAirAdvice);
+
+  private _airAdviceRooms(): RoomAirAdvice[] {
+    return this.config?.settings?.air_advice_enabled === true
+      ? this._buildAirAdvice(this.hass, this.config, this._getWeatherEntity())
+      : [];
+  }
+
+  private _airAdviceStatus(room: RoomAirAdvice): string {
+    return room.shop ? this._t(`air.shop_${room.shop.state}`)
+      : this._t(`air.basic_${room.basic || 'no_readings'}`);
+  }
+
+  private _airMinutes(value: number): string {
+    return this._t('air.minutes', { value: new Intl.NumberFormat(ddLocale(this.hass), { maximumFractionDigits: 1 }).format(value) });
+  }
+
+  private _renderHomeAirAdvice() {
+    const rooms = homeAirAdvice(this._airAdviceRooms());
+    if (!rooms.length) return nothing;
+    return html`
+      <section class="air-advice air-advice-home" aria-labelledby="dd-home-air-advice">
+        <h2 class="air-advice-title" id="dd-home-air-advice">
+          <ha-icon icon="mdi:weather-windy" aria-hidden="true"></ha-icon>
+          ${this._t('air.title')}
+        </h2>
+        <ul>
+          ${rooms.map(room => {
+            const minutes = room.shop?.remaining ?? room.shop?.minutes;
+            return html`
+              <li>
+                <button type="button" @click=${() => this._selectArea(room.area.area_id)}>
+                  <span><strong>${room.area.name}</strong> ${this._airAdviceStatus(room)}
+                    ${minutes !== undefined && minutes > 0 ? html`<small>${this._airMinutes(minutes)}</small>` : nothing}
+                  </span>
+                  <ha-icon icon="mdi:chevron-right" aria-hidden="true"></ha-icon>
+                </button>
+              </li>
+            `;
+          })}
+        </ul>
+      </section>
+    `;
+  }
+
+  private _airAdviceReading(room: RoomAirAdvice, metric: typeof AIR_SENSOR_METRICS[number]): string | undefined {
+    if (!room.shop) {
+      const reading = room.readings[metric];
+      return reading ? formatEntityStateWithUnit(this.hass, reading) : undefined;
+    }
+    const value = room.shop.readings[metric];
+    if (value === undefined) return undefined;
+    const fahrenheit = metric === 'temperature' && this.hass.config.unit_system.temperature === '°F';
+    const unit = metric === 'co2' ? 'ppm' : metric === 'humidity' ? '%' : fahrenheit ? '°F' : '°C';
+    const shown = new Intl.NumberFormat(ddLocale(this.hass), { maximumFractionDigits: 1 })
+      .format(fahrenheit ? value * 9 / 5 + 32 : value);
+    return formatValueWithUnit(shown, unit);
+  }
+
+  private _renderRoomAirAdvice(room: RoomAirAdvice) {
+    const { shop } = room;
+    const readings = AIR_SENSOR_METRICS.flatMap(metric => {
+      const value = this._airAdviceReading(room, metric);
+      return value ? [html`<span>${this._t(`air.metric_${metric}`)} ${value}</span>`] : [];
+    });
+    const roomId = shop?.roomId;
+    const related = shop ? this._airAdviceRooms().flatMap(item =>
+      item.shop?.roomId && item.area.area_id !== room.area.area_id
+        ? [{ id: item.shop.roomId, name: item.area.name, via: item.shop.via }]
+        : []
+    ) : [];
+    const names = (ids: string[]) => related.filter(item => ids.includes(item.id)).map(item => item.name).join(', ');
+    const via = shop ? names(shop.via) : '';
+    const shared = shop ? names(shop.shared) : '';
+    const throughHere = shop && roomId ? related
+      .filter(item => item.via.includes(roomId) && shop.shared.includes(item.id))
+      .map(item => item.name).join(', ') : '';
+    const duration = shop?.remaining ?? shop?.minutes;
+    const running = Boolean(shop?.started || shop?.state === 'airing');
+    const progress = running && shop?.minutes && shop.remaining !== undefined
+      ? { max: shop.minutes, value: Math.max(0, shop.minutes - shop.remaining) }
+      : undefined;
+    const reason = shop?.reason && ['co2', 'humidity', 'mould', 'cooling'].includes(shop.reason)
+      ? this._t(`air.reason_${shop.reason}`) : '';
+    const actions: AirAdviceAction[] = [];
+    if (shop?.roomId) {
+      if (running) actions.push('end_airing');
+      else if (['air', 'air_briefly', 'window_needed'].includes(shop.state)) actions.push('mark_aired', 'snooze');
+    }
+    return html`
+      <section class="air-advice air-advice-room" aria-labelledby="dd-room-air-advice">
+        <h2 class="air-advice-title" id="dd-room-air-advice">
+          <ha-icon icon="mdi:weather-windy" aria-hidden="true"></ha-icon>
+          ${this._t('air.title')}
+        </h2>
+        <p class="air-advice-line" aria-live="polite">
+          <strong>${this._airAdviceStatus(room)}</strong>
+          ${duration !== undefined && duration > 0 && room.priority > 0 ? html`<span>${this._t(running ? 'air.remaining' : 'air.estimated', { time: this._airMinutes(duration) })}</span>` : nothing}
+        </p>
+        ${reason ? html`<p class="air-advice-detail">${reason}</p>` : nothing}
+        ${via && room.priority > 0 ? html`<p class="air-advice-detail">${this._t(shop && shop.routeDoors > 0 ? 'air.via_doors' : 'air.via', { rooms: via })}</p>` : nothing}
+        ${room.priority > 0 && !via && (throughHere || shared) ? html`
+          <p class="air-advice-detail">${this._t(throughHere ? 'air.shared_doors' : 'air.shared', { rooms: throughHere || shared })}</p>
+        ` : nothing}
+        ${progress ? html`<progress max=${progress.max} value=${progress.value} aria-label=${this._t('air.shop_airing')}></progress>` : nothing}
+        ${readings.length ? html`<p class="air-advice-readings">${readings}</p>` : nothing}
+        ${shop ? html`<p class="air-advice-source">SmartHomeShop</p>` : nothing}
+        ${actions.length ? html`
+          <div class="air-advice-actions">
+            ${actions.map(action => html`
+              <button type="button" ?disabled=${this._airActionBusy} @click=${() => void this._sendAirAdviceAction(room, action)}>
+                ${this._t(`air.action_${action}`)}
+              </button>
+            `)}
+          </div>
+        ` : nothing}
+      </section>
+    `;
+  }
+
+  private async _sendAirAdviceAction(room: RoomAirAdvice, action: AirAdviceAction): Promise<void> {
+    const shop = room.shop;
+    if (!shop?.roomId || this._airActionBusy) return;
+    if (this._childLocked()) {
+      this._showToast(this._t('child_lock.blocked'));
+      return;
+    }
+    this._airActionBusy = true;
+    try {
+      await this.hass.callWS({ type: `smarthomeshop/air/${action}`, room_id: shop.roomId });
+      this._showToast(this._t('action.command_sent'));
+    } catch (error) {
+      const open = typeof error === 'object' && error && 'code' in error && error.code === 'window_open';
+      this._showToast(this._t(open ? 'air.window_open' : 'air.action_failed'));
+    } finally {
+      this._airActionBusy = false;
+    }
   }
 
   private _getHomeSectionsOrder(): HomeSectionKey[] {
@@ -4032,6 +4184,8 @@ export class DwainsLayoutCard extends LitElement {
     const rawState = this.hass.states[entityId];
     const registry = getEntityRegistry(this.hass)[entityId];
     if (!rawState || registry?.hidden_by) return nothing;
+    const replacement = entityCardReplacement(this.config, 'favorites', entityId);
+    if (replacement) return this._renderEntityReplacementCard(entityId, replacement, true);
 
     const state = this._getEffectiveEntityState(rawState);
     const domain = entityId.split('.')[0] || 'unknown';
@@ -4314,6 +4468,7 @@ export class DwainsLayoutCard extends LitElement {
     const pageEntities = areaPageEntities(visibleAreaEntities, this.hass, this.config, area.area_id);
     const hiddenEnergySensorCount = visibleAreaEntities.length - pageEntities.length;
     const areaData = this._getCachedAreaData(area);
+    const airAdvice = this._airAdviceRooms().find(room => room.area.area_id === area.area_id);
     const hasPicture = area.picture ? true : false;
     const pictureContrastClass = hasPicture ? this._getPictureContrastClass(area.picture) : '';
     const deviceCount = this._getAreaDeviceCount(area.area_id, visibleAreaEntities);
@@ -4402,11 +4557,12 @@ export class DwainsLayoutCard extends LitElement {
 
         ${this._editMode && this._editor ? this._editor.renderRoom(area) : html`
         ${!this._isMobile ? this._renderNowPlayingBar(false) : nothing}
+        ${airAdvice ? this._renderRoomAirAdvice(airAdvice) : nothing}
         ${this._renderAreaFavorites(area)}
         ${this._renderCustomCardSlot(area.area_id, 'top')}
         ${this._renderMobileEntitiesSection(area, pageEntities)}
         ${this._renderCustomCardSlot(area.area_id, 'bottom')}
-        ${!pageEntities.length && !this._getAreaCustomCards(area.area_id).length &&
+        ${!airAdvice && !pageEntities.length && !this._getAreaCustomCards(area.area_id).length &&
           !this._getAreaFavoriteEntities(area.area_id).length
           ? this._renderAreaEmptyState(area, hiddenEnergySensorCount)
           : nothing}
@@ -4457,7 +4613,7 @@ export class DwainsLayoutCard extends LitElement {
               ${repeat(
                 favorites,
                 entityId => entityId,
-                entityId => this._renderMobileEntityCard(area, this._favoriteEntityConfig(entityId))
+                entityId => this._renderMobileEntityCard(area, this._favoriteEntityConfig(entityId), 'favorites')
               )}
             </div>
           `}
@@ -4739,7 +4895,7 @@ export class DwainsLayoutCard extends LitElement {
       store: (from, to) => void this._storeChanges(from, to, this._editUrlPath),
       confirm: (title, message, confirmLabel) => this._showConfirmation(title, message, { confirmLabel, destructive: true }),
       openSettings: page => void this._openSettingsAfterEdit(page),
-      addCard: (name, onAdd) => this._addLovelaceCard(name, onAdd),
+      addCard: (name, onAdd, entityId) => this._addLovelaceCard(name, onAdd, entityId),
       editCard: (entry, name, onSave) => this._editLovelaceCard(entry, name, onSave),
       entityName: entityId => this.hass.states[entityId]?.attributes?.friendly_name || getEntityRegistry(this.hass)[entityId]?.name || entityId,
 
@@ -4894,17 +5050,6 @@ export class DwainsLayoutCard extends LitElement {
     return cards.length ? cards.map(entry => this._renderCustomCard(entry)) : nothing;
   }
 
-  // Dispatch een show-dialog event voor een (native HA) dialog dat al
-  // geregistreerd is. Home Assistant's eigen dialog-manager maakt het element
-  // aan, hangt het in <home-assistant> en koppelt het aan de terugknop.
-  private _fireNativeDialog(tag: string, dialogParams: any) {
-    this.dispatchEvent(new CustomEvent('show-dialog', {
-      bubbles: true,
-      composed: true,
-      detail: { dialogTag: tag, dialogImport: () => Promise.resolve(), dialogParams },
-    }));
-  }
-
   private _customCardPlacementAfter(groupKey: string): string {
     return `after:${groupKey}`;
   }
@@ -4931,39 +5076,14 @@ export class DwainsLayoutCard extends LitElement {
       : [];
   }
 
-  /** Pick a card to add: the picker of Home Assistant when it is loaded, otherwise a field for YAML. */
-  private _addLovelaceCard(name: string, onAdd: (card: any) => void): void {
+  private _addLovelaceCard(name: string, onAdd: (card: LovelaceCardConfig) => void, entityId?: string): void {
     if (!this._canManageDashboard()) return;
-    // Home Assistant loads its picker once it was used on one of its own dashboards.
-    if (!customElements.get('hui-dialog-create-card')) {
-      showCardEditorDialog(this, { areaName: name, onSave: onAdd });
-      return;
-    }
-    this._fireNativeDialog('hui-dialog-create-card', {
-      lovelaceConfig: { views: [{ title: name, type: 'sections', sections: [{ type: 'grid', cards: [] }] }] },
-      path: [0, 0],
-      saveConfig: (newConfig: any) => {
-        const added = (newConfig?.views?.[0]?.sections?.[0]?.cards || []).at(-1);
-        if (added) onAdd(added);
-      },
-    });
+    showCardEditorDialog(this, { areaName: name, onSave: onAdd, entityId });
   }
 
-  private _editLovelaceCard(card: any, name: string, onSave: (card: any) => void): void {
+  private _editLovelaceCard(card: LovelaceCardConfig, name: string, onSave: (card: LovelaceCardConfig) => void): void {
     if (!this._canManageDashboard()) return;
-    if (!customElements.get('hui-dialog-edit-card')) {
-      showCardEditorDialog(this, { card, areaName: name, onSave });
-      return;
-    }
-    const sectionConfig = { type: 'grid', cards: [card] };
-    this._fireNativeDialog('hui-dialog-edit-card', {
-      lovelaceConfig: { views: [{ title: 'Dwains', type: 'sections', sections: [sectionConfig] }] },
-      cardConfig: card,
-      sectionConfig,
-      saveCardConfig: (newCard: any) => {
-        if (newCard?.type) onSave(newCard);
-      },
-    });
+    showCardEditorDialog(this, { card, areaName: name, onSave });
   }
 
   private _getDashboardUrlPath(): string | undefined {
@@ -5757,7 +5877,7 @@ export class DwainsLayoutCard extends LitElement {
     return getDomainIcon(key);
   }
 
-  private _areaReplacementCardConfig(entityId: string): any | null {
+  private _areaReplacementCardConfig(entityId: string): LovelaceCardConfig | undefined {
     const assignment = findReplacementAssignment({
       hass: this.hass,
       config: this.config,
@@ -5765,7 +5885,7 @@ export class DwainsLayoutCard extends LitElement {
       surface: 'area_cards',
     });
 
-    if (!assignment || assignment.enabled === false) return null;
+    if (!assignment || assignment.enabled === false) return undefined;
 
     return resolveEntityCardConfig({
       hass: this.hass,
@@ -5775,9 +5895,14 @@ export class DwainsLayoutCard extends LitElement {
     });
   }
 
-  private _renderAreaReplacementCard(entityId: string, cardConfig: any) {
+  private _renderEntityReplacementCard(entityId: string, cardConfig: LovelaceCardConfig, homeFavorite = false) {
+    const classes = {
+      'mobile-entity-replacement-card': !homeFavorite,
+      'favorite-replacement-card': homeFavorite,
+      wide: homeFavorite && isWideTile(this.config?.settings, 'favorites', entityId),
+    };
     return html`
-      <div class="mobile-entity-replacement-card" data-entity=${entityId}>
+      <div class=${classMap(classes)} data-entity=${entityId}>
         <dwains-dashboard-next-card-host
           ?inert=${isCardGuarded(this.hass, this.config?.settings, entityId)}
           .hass=${this.hass}
@@ -5788,9 +5913,11 @@ export class DwainsLayoutCard extends LitElement {
     `;
   }
 
-  private _renderMobileEntityCard(area: AreaConfig, entity: EntityConfig) {
+  private _renderMobileEntityCard(area: AreaConfig, entity: EntityConfig, surface: EntityCardSurface = 'rooms') {
     const rawState = this.hass.states[entity.entity_id];
     if (!rawState) return nothing;
+    const card = entityCardReplacement(this.config, surface, entity.entity_id);
+    if (card) return this._renderEntityReplacementCard(entity.entity_id, card);
 
     const state = this._getEffectiveEntityState(rawState);
     const domain = entity.entity_id.split('.')[0] || 'unknown';
@@ -5799,7 +5926,7 @@ export class DwainsLayoutCard extends LitElement {
     const deviceClass = state.attributes?.device_class;
     const replacementConfig = this._areaReplacementCardConfig(entity.entity_id);
     if (replacementConfig) {
-      return this._renderAreaReplacementCard(entity.entity_id, replacementConfig);
+      return this._renderEntityReplacementCard(entity.entity_id, replacementConfig);
     }
 
     const icon = getEntityRegistry(this.hass)[entity.entity_id]?.icon || state.attributes?.icon || getDeviceClassIcon(domain, deviceClass) || getDomainIcon(domain);
