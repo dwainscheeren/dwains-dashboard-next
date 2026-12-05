@@ -2312,7 +2312,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
             ${!candidates.length ? html`
               <div class="air-advice-picker air-advice-shop">
                 <p>${this._t('air.shop_help')}</p>
-                <a target="_blank" rel="noopener noreferrer" href="https://smarthomeshop.io/en/products/ultimatesensor">${this._t('air.shop_link')}</a>
+                <a target="_blank" rel="noopener noreferrer" href="https://smarthomeshop.io/en/products">${this._t('air.shop_link')}</a>
               </div>
             ` : nothing}
           </details>
