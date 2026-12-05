@@ -58,7 +58,7 @@ See the [screenshot gallery](docs/screenshots.md) for room controls, wall tablet
 
 ## Status
 
-Current release: `1.17.0`
+Current release: `1.18.0`
 
 ## Community And Support
 
