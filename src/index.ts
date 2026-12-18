@@ -76,6 +76,53 @@ safeDefine(VIEW_STRATEGY_TAG, createViewStrategyElement());
 safeDefine('ll-strategy-dashboard-dwains', createDashboardStrategyElement());
 safeDefine('ll-strategy-view-dwains-view', createViewStrategyElement());
 
+// Register the public card names immediately, but do not load a separate
+// view's implementation until HA actually mounts it (including direct links).
+type ViewContent = HTMLElement & { hass: any; setConfig(config: any): void };
+
+function deferredCard(load: () => Promise<new () => ViewContent>, size: number) {
+  return class extends HTMLElement {
+    private content?: ViewContent;
+    private latestHass: any;
+    private config: any;
+    private pending = false;
+    set hass(value: any) {
+      this.latestHass = value;
+      if (this.content) this.content.hass = value;
+    }
+    get hass() { return this.latestHass; }
+    setConfig(config: any) {
+      this.config = config;
+      if (this.content) this.content.setConfig(config);
+      else void this.mount();
+    }
+    getCardSize() { return size; }
+    connectedCallback() {
+      this.style.display = 'contents';
+      void this.mount();
+    }
+    private async mount() {
+      if (!this.isConnected || this.content || this.pending || !this.config) return;
+      this.pending = true;
+      this.setAttribute('aria-busy','true');
+      try {
+        const Card = await loadPart(load);
+        if (!this.isConnected) return;
+        const content = new Card();
+        if (this.latestHass) content.hass = this.latestHass;
+        content.setConfig(this.config);
+        this.content = content;
+        this.replaceChildren(content);
+      } catch (error) {
+        this.textContent = String(error);
+      } finally {
+        this.pending = false;
+        this.removeAttribute('aria-busy');
+      }
+    }
+  };
+}
+
 async function loadUiElements(): Promise<void> {
   // Only what is needed to show the dashboard is loaded up front. Editors and
   // dialogs are loaded when they are opened. A failure reaches Home Assistant
@@ -89,11 +136,13 @@ async function loadUiElements(): Promise<void> {
     import('./components/cards/dwains-flexbox-card'),
     import('./components/cards/dwains-heading-card'),
     import('./components/dwains-layout-card'),
-    import('./components/dwains-page-card'),
-    import('./components/dwains-devices-card'),
     import('./components/dwains-bottom-nav'),
   ]));
 
+  safeDefine('dwains-dashboard-next-page-card',
+    deferredCard(async () => (await import('./components/dwains-page-card')).DwainsPageCard, 10));
+  safeDefine('dwains-dashboard-next-devices-card',
+    deferredCard(async () => (await import('./components/dwains-devices-card')).DwainsDevicesCard, 12));
   safeDefine(DASHBOARD_CARD_TYPE, DwainsDashboardCard);
   safeDefine('dwains-flexbox-card', class extends DwainsFlexboxCard {});
   safeDefine('dwains-heading-card', DwainsHeadingCard);

@@ -30,6 +30,18 @@ An entity that is unavailable never shows a notice.
 
 The alarm chip is red and pulses while the alarm is triggered, blue when it is armed, green when it is disarmed and grey while it is arming or pending. Pick the alarm in **Dashboard settings > Header & status**.
 
+## My Home
+
+Use **My Home** to customize Home for your Home Assistant account in this browser on this dashboard. It opens in a dialog on desktop and a bottom sheet on phones. Choose your [mobile navigation style](navigation.md#mobile), then choose a layout under **View**. In **Automatic** you can switch between **Day** and **Night** to edit each layout separately. Pick the first section and which existing favorites should appear first. Press **Save** to apply your changes. Closing the window or pressing **Cancel** discards your edits.
+
+**Automatic** under **View** switches between the layouts. By default night runs from 22:00 to 07:00. You can use a binary sensor, a toggle helper or the sun instead. If the selected entity is unavailable, the clock takes over. **Dashboard default** uses the shared order again.
+
+## Leaving and Good night
+
+Open either check in a dialog or mobile bottom sheet to see lights that are on, open doors and windows, unlocked locks and uncertain readings in the visible rooms. Tap an item for its Home Assistant details. Only the devices included in the check can be assessed.
+
+Choose a scene or script already shown on Home to link it to a check. Selecting it saves the link in this browser. To run it, tap the named action and confirm. Check the list again as new states come in. You can also use both checks without linking an action.
+
 ## Now Playing
 
 When a media player is playing, Home shows a compact **Now playing** bar with the artwork, the title and artist (or the app name) and the room. Play/pause and next track buttons appear when the player supports them. Tap the bar to open the Home Assistant details dialog of the player.
@@ -39,7 +51,7 @@ When a media player is playing, Home shows a compact **Now playing** bar with th
 - A paused player stays in the bar for 5 minutes after it was paused, so it can be resumed. After that the bar disappears within a minute.
 - Players follow the same visibility rules as the rest of the dashboard: hidden or disabled entities, entities of hidden devices, entities in hidden areas and entities hidden in their area are left out. Players without an area, like a Spotify account, are shown with their own name.
 
-Now playing is a section of the Home page: move or hide it in **Dashboard settings > Home page** like the other sections. It comes first by default. The room pages show the bar when **Dashboard settings > Areas > Show Now playing on room pages** is on.
+Now playing is a section of the Home page: move or hide it in **Dashboard settings > Home page** like the other sections. The room pages show the bar when **Dashboard settings > Areas > Show Now playing on room pages** is on.
 
 Dashboards set up before Now playing became a section keep their choice: the older **Off** setting keeps the Home section hidden until you change the Home sections, and **All pages** keeps the bar on the room pages until you change the room switch.
 
@@ -55,19 +67,20 @@ Today shows what is left of the day: the events of your calendars, the to-do ite
 
 Move, hide and add sections and tiles right on the page with the [edit mode](edit-mode.html), or in the settings.
 
-The home page can show these sections:
+A new dashboard shows available sections in this order.
 
-- Now playing
-- Today
-- Areas
+- Favorites
+- Areas when the sidebar is hidden
+- Scenes & scripts
 - Cameras
 - House information
+- Today
+- Now playing
 - To-do lists
-- Favorites
-- Scenes & scripts
+- Custom cards
 - Summaries
 
-The order and visibility can be changed in Dashboard settings.
+Existing saved layouts keep their order. The order and visibility can be changed in Dashboard settings.
 
 ## Cameras
 

@@ -26,6 +26,8 @@ const CARDS = [
   'dwains-flexbox-card',
   'dwains-heading-card',
   'dwains-dashboard-card',
+  'dwains-dashboard-next-page-card',
+  'dwains-dashboard-next-devices-card',
 ];
 
 let host: { customElements: FakeRegistry; [key: string]: unknown };
@@ -99,7 +101,9 @@ describe('entry when it runs before Home Assistant replaces the registry', () =>
       expect(registry.get(name), name).toBeDefined();
       expect(browserRegistry.get(name), name).toBeUndefined();
     }
-    expect(loaded).toHaveLength(7);
+    expect(loaded).toHaveLength(5);
+    expect(loaded).not.toContain('../src/components/dwains-devices-card');
+    expect(loaded).not.toContain('../src/components/dwains-page-card');
     expect(console.info).toHaveBeenCalledWith(expect.stringContaining('ll-strategy-dashboard-dwains-dashboard-next'));
   });
 
@@ -138,7 +142,9 @@ describe('entry when Home Assistant is already running', () => {
     for (const name of [...STRATEGIES, ...CARDS]) {
       expect(registry.get(name), name).toBeDefined();
     }
-    expect(loaded).toHaveLength(7);
+    expect(loaded).toHaveLength(5);
+    expect(loaded).not.toContain('../src/components/dwains-devices-card');
+    expect(loaded).not.toContain('../src/components/dwains-page-card');
     expect(console.info).not.toHaveBeenCalled();
   });
 });

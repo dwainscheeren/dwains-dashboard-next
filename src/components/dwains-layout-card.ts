@@ -12,7 +12,7 @@ import type { HassEntity, HomeAssistant } from '../types/home-assistant';
 import type { DwainsDashboardConfig, AreaConfig, EntityCardSurface, EntityConfig, AreaData, EntitiesDisplay, HomeCustomCard, HomeInformationCardKey, LovelaceCardConfig, HomeSectionKey, MasterActionConfirmationDomain } from '../types/strategy';
 import { getAreaData, clearAreaDataCache } from '../utils/area';
 import { AreaEntityResolver } from '../utils/area-entity-resolver';
-import { AIR_SENSOR_METRICS, buildAirAdvice, homeAirAdvice, isAirAdviceStateChange, type AirAdviceAction, type RoomAirAdvice } from '../utils/air-advice';
+import { AIR_SENSOR_METRICS, createAirAdviceCache, homeAirAdvice, isAirAdviceStateChange, type AirAdviceAction, type RoomAirAdvice } from '../utils/air-advice';
 import { airAdviceStyles } from './styles/air-advice-styles';
 import { ManagedSubscription } from '../utils/managed-subscription';
 import { updateStoredDashboardStrategy } from '../utils/dashboard-config-store';
@@ -25,11 +25,19 @@ import {
   withLiveData,
   type DashboardSettingsDraft,
 } from '../utils/dashboard-config';
-import { formatClock, msUntilNextMinute } from '../utils/clock';
+import { getAreaHiddenEntityIdSet, getStatusExcludedEntityIdSet } from '../utils/entity-lookups';
+import { isLowBattery } from '../utils/device-overview';
+import { isEntityVisibleInArea } from '../utils/entity-visibility';
+import { currentPeriod, prioritize, readPersonalHome, personalHomeKey, checkKind,
+  HOME_PREFERENCES_CHANGED,
+  type PersonalHome, type Routine, type Period } from '../utils/personal-home';
+import { smartHomeStyles } from './styles/smart-home-styles';
+import { formatClock, msUntilNextMinute, resolveClockTimeZone } from '../utils/clock';
 import { isEntityActionAvailable, isHiddenAsUnavailable, splitHiddenUnavailableEntities } from '../utils/entity-availability';
 import { coverSupportsCommand, DeviceCommands, roomDeviceCommand, supportsDeviceCommand, type DeviceCommand } from '../utils/device-commands';
 import {
   getAreaConfigMap,
+  getDeviceConfigMap,
   getEntityConfigMap,
   getHiddenPersonIdSet,
   getViewerHiddenAreaIdSet,
@@ -104,7 +112,8 @@ import { loadLater } from './utils/load-later';
 import type { EditorHost, LayoutEditor } from './layout-editor';
 import { rememberSettingsPage } from '../utils/settings-page-memory';
 import { arrangeTodos, isWideTile, normalizeHomeInformationOrder } from '../utils/home-edit';
-import { showCalendarDialog, showSetupDialog, showWeatherDialog } from './utils/show-dialogs';
+import type { HomeDialogParams, HomeShortcut } from './dwains-home-dialog';
+import { showCalendarDialog, showSetupDialog, showWeatherDialog, showHomeDialog } from './utils/show-dialogs';
 import './dwains-today-card';
 import { showCardEditorDialog } from './utils/show-card-editor-dialog';
 import { layoutCardStyles } from './styles/layout-card-styles';
@@ -144,7 +153,6 @@ import { WALL_TABLET_CHANGED_EVENT, WALL_TABLET_RESET_EVENT, dashboardSegmentFro
 type DomainCount = StatusDomainCount;
 type DwainsSelectedView = 'home' | 'area' | 'settings';
 type PictureTextTone = 'light' | 'dark';
-type PictureContrastCacheValue = PictureTextTone | 'pending';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'dd-next-area-sidebar-width';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'dd-next-area-sidebar-collapsed';
 const AREA_FAVORITES_COLLAPSED_STORAGE_KEY = 'dd-next-area-favorites-collapsed';
@@ -321,6 +329,8 @@ export class DwainsLayoutCard extends LitElement {
   @state() private _homeSceneAnnouncement = '';
   @state() private _areaSidebarWidth = SIDEBAR_DEFAULT_WIDTH;
   @state() private _areaSidebarCollapsed = false;
+  private _compactSidebar = false;
+  private _widthObserver?: ResizeObserver;
   @state() private _areaFavoritesCollapsed = false;
   @state() private _isResizingSidebar = false;
   @state() private _repairsIssueCount = 0;
@@ -376,7 +386,7 @@ export class DwainsLayoutCard extends LitElement {
   private _optimisticCleanupTimer?: number;
   private _lastAreaScrollTop = 0;
   private _areaScrollUpDistance = 0;
-  private _pictureContrastCache = new Map<string, PictureContrastCacheValue>();
+  private _pictureContrastCache = new Map<string, PictureTextTone>();
   private _sidebarResizePointerId?: number;
   private _areaSidebarScrollTop = 0;
   private _areaSidebarRestoreRaf?: number;
@@ -443,6 +453,7 @@ export class DwainsLayoutCard extends LitElement {
         icon: settingsSelected ? 'mdi:cog-outline' : area ? getAreaIcon(area) : 'mdi:home',
         name: settingsSelected ? this._t('sidebar.dashboard_settings') : area?.name || this._t('sidebar.home'),
         view: this._selectedView || 'home',
+        open: this._mobileNavOpen,
       },
     }));
   }
@@ -654,7 +665,7 @@ export class DwainsLayoutCard extends LitElement {
 
   @state() private _airActionBusy = false;
 
-  static override styles = [airAdviceStyles, layoutCardStyles, layoutControlsStyles, pageHeaderStyles, tileSurfaceStyles, tileActiveStyles, cardGuardStyles, homeExtrasStyles];
+  static override styles = [airAdviceStyles, layoutCardStyles, layoutControlsStyles, pageHeaderStyles, tileSurfaceStyles, tileActiveStyles, cardGuardStyles, homeExtrasStyles, smartHomeStyles];
 
   connectedCallback() {
     super.connectedCallback();
@@ -664,7 +675,17 @@ export class DwainsLayoutCard extends LitElement {
     this._syncThemeAttribute(true);
     this._loadMobileEntityLayoutPreference();
     this._loadAreaSidebarWidthPreference();
-    this._loadAreaSidebarCollapsedPreference();
+    this._loadAreaSidebarCollapsedPreference((this.clientWidth || window.innerWidth) < 900);
+    if (typeof ResizeObserver !== 'undefined') {
+      this._widthObserver = new ResizeObserver(([entry]) => {
+        if (!entry || this._isResizingSidebar) return;
+        const width = entry.contentRect.width;
+        if (width > 0 && (width < 900) !== this._compactSidebar) {
+          this._loadAreaSidebarCollapsedPreference(width < 900);
+        }
+      });
+      this._widthObserver.observe(this);
+    }
     this._loadAreaFavoritesCollapsedPreference();
     this._checkMobile();
     this._setupEventListeners();
@@ -691,7 +712,7 @@ export class DwainsLayoutCard extends LitElement {
 
   protected override willUpdate(changedProps: PropertyValues): void {
     super.willUpdate(changedProps);
-
+    this._syncPersonal();
     if (this.config && this.hass && (changedProps.has('config') || changedProps.has('hass'))) {
       const config = configForViewer(this.config, this.hass.user?.id);
       if (config !== this.config) this.config = config;
@@ -740,6 +761,8 @@ export class DwainsLayoutCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._widthObserver?.disconnect();
+    this._homeDialog?.close();
     window.clearTimeout(this._deviceSettingsSavedTimer);
     window.removeEventListener(TRANSLATIONS_LOADED_EVENT, this._handleTranslationsLoaded);
     this._energyUnsub?.();
@@ -1106,6 +1129,10 @@ export class DwainsLayoutCard extends LitElement {
       time_format: this.hass?.locale?.time_format,
       time_zone: this.hass?.locale?.time_zone,
     }, this.hass?.config?.time_zone);
+    this._periodHour = Number(new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit', hourCycle: 'h23',
+      timeZone: resolveClockTimeZone(this.hass?.locale?.time_zone, this.hass?.config?.time_zone),
+    }).format(new Date()));
     this._currentTime = clock.time;
     this._currentDate = clock.date;
   }
@@ -1159,12 +1186,19 @@ export class DwainsLayoutCard extends LitElement {
     }
   }
 
-  private _loadAreaSidebarCollapsedPreference(): void {
+  private _sidebarPreferenceKey(): string {
+    return this._compactSidebar ? `${SIDEBAR_COLLAPSED_STORAGE_KEY}-compact` : SIDEBAR_COLLAPSED_STORAGE_KEY;
+  }
+
+  private _loadAreaSidebarCollapsedPreference(compact: boolean): void {
+    this._compactSidebar = compact;
+    let saved: string | null = null;
     try {
-      this._areaSidebarCollapsed = window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+      saved = window.localStorage.getItem(this._sidebarPreferenceKey());
     } catch {
-      // Preference persistence is best-effort only.
+      // Storage may be disabled in an embedded browser.
     }
+    this._areaSidebarCollapsed = saved === null ? compact : saved === 'true';
   }
 
   private _loadAreaFavoritesCollapsedPreference(): void {
@@ -1186,7 +1220,7 @@ export class DwainsLayoutCard extends LitElement {
 
   private _saveAreaSidebarCollapsedPreference(collapsed: boolean): void {
     try {
-      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false');
+      window.localStorage.setItem(this._sidebarPreferenceKey(), collapsed ? 'true' : 'false');
     } catch {
       // Preference persistence is best-effort only.
     }
@@ -1419,6 +1453,7 @@ export class DwainsLayoutCard extends LitElement {
 
   protected override updated(changedProps: PropertyValues) {
     super.updated(changedProps);
+    this._homeDialog?.refresh();
     this._hostedCards = undefined;
 
     // Handle hass updates for live entity state changes
@@ -1468,6 +1503,7 @@ export class DwainsLayoutCard extends LitElement {
       this._restoreAreaSidebarScroll();
     }
 
+    if (changedProps.has('_mobileNavOpen')) this._syncBottomNavAreaContext();
     if (changedProps.has('_isMobile')) {
       this._restoreAreaSidebarScroll();
     }
@@ -1548,6 +1584,9 @@ export class DwainsLayoutCard extends LitElement {
         this._suggestedFavoriteEntities
       );
       return hasRelevantStateChange(oldHass.states, newHass.states, (entityId, oldState, newState) =>
+        entityId === this._personal.nightEntity ||
+        newState?.attributes.device_class === 'battery' || oldState?.attributes.device_class === 'battery' ||
+        ((this._homeDialog?.key === 'sleep' || this._homeDialog?.key === 'away') && Boolean((oldState && checkKind(oldState)) || (newState && checkKind(newState)))) ||
         airChanged(oldState, newState) ||
         isHomeRelevantStateChange(entityId, oldState, newState, explicitEntityIds) ||
         (nowPlaying && isNowPlayingRelevantStateChange(entityId, oldState, newState))
@@ -2077,8 +2116,6 @@ export class DwainsLayoutCard extends LitElement {
       areaData.wattage
     ].filter(Boolean);
     const sensorsText = sensors.join(' • ');
-    const lightsOn = areaData.domains.light?.on || 0;
-    const lightOffLabel = this._tp('sidebar.turn_off_area_lights', lightsOn, { area: area.name });
     const areaBadges = getAreaStatusBadges(areaData, this._isAlarmTriggered());
     const urgentStatuses = this._areaUrgentStatusText(areaBadges);
     // Mobile: four places like the area cards. Desktop: as many as fit on
@@ -2091,8 +2128,7 @@ export class DwainsLayoutCard extends LitElement {
           SIDEBAR_AREA_BADGE_MAX
         );
 
-    // The area item is a container with a full-size select button and, as a
-    // sibling, the lights-off button.
+    // All badges are status indicators. The whole photo opens the room.
         return html`
           <div
             class="area-button ${isSelected ? 'selected' : ''} ${hasPicture ? 'has-picture' : ''} ${pictureContrastClass}"
@@ -2105,7 +2141,8 @@ export class DwainsLayoutCard extends LitElement {
               @click=${() => this._selectArea(area.area_id)}
             ></button>
             ${hasPicture ? html`
-              <div class="area-background" style="background-image: url('${area.picture}');"></div>
+              <div class="area-background">${(!this._isMobile || this._mobileNavOpen) && !this._isDesktopAreaSidebarCollapsed()
+                ? this._roomPhoto(area.picture) : nothing}</div>
             ` : nothing}
 
             <div class="area-content">
@@ -2126,19 +2163,7 @@ export class DwainsLayoutCard extends LitElement {
 
                 <!-- Right: status badges, urgent ones first -->
                 <div class="area-info-badges">
-                  ${badges.map(badge => badge.domain === 'light' ? html`
-                    <button
-                      class="info-badge status-badge light clickable area-light-toggle"
-                      type="button"
-                      style=${this._areaBadgeStyle(badge)}
-                      title=${lightOffLabel}
-                      aria-label=${lightOffLabel}
-                      @click=${(event: Event) => void this._setAreaLights(area.area_id, 'off', event.currentTarget as HTMLButtonElement)}
-                    >
-                      <ha-icon icon=${badge.icon}></ha-icon>
-                      <span class="badge-count">${badge.count}</span>
-                    </button>
-                  ` : html`
+                  ${badges.map(badge => html`
                     <span
                       aria-hidden="true"
                       class="info-badge status-badge ${badge.className} ${badge.urgent ? 'urgent' : ''}"
@@ -2473,9 +2498,199 @@ export class DwainsLayoutCard extends LitElement {
     return areaId ? getAreaConfigMap(this.config).get(areaId)?.name : undefined;
   }
 
+  private _homeDialog?: { key: HomeShortcut; refresh: () => void; close: () => void };
+  private _openingHomeDialog = false;
+  @state() private _personal = readPersonalHome();
+  private _personalKey?: string;
+  private _periodHour = 12;
+  private _syncPersonal() {
+    const key = personalHomeKey(this._dashSegment(), this.hass?.user?.id);
+    if (key === this._personalKey) return;
+    this._personalKey = key;
+    try { this._personal = readPersonalHome(key ? localStorage.getItem(key) : null); }
+    catch { this._personal = readPersonalHome(); }
+  }
+
+  private _savePersonal(patch: Partial<PersonalHome>): boolean {
+    if (!this._personalKey || this._childLocked()) return false;
+    const profile = { ...this._personal, ...patch };
+    try {
+      localStorage.setItem(this._personalKey, JSON.stringify(profile));
+    } catch {
+      return false;
+    }
+    const navChanged = this._personal.navigation !== profile.navigation;
+    this._personal = profile;
+    if (navChanged) window.dispatchEvent(new Event(HOME_PREFERENCES_CHANGED));
+    return true;
+  }
+
+  private _period(): Period | undefined {
+    const id = this._personal.nightEntity;
+    const signal = id && this._isFavoriteEntityVisible(id) ? this.hass.states[id]?.state : undefined;
+    return currentPeriod(this._personal, this._periodHour, signal);
+  }
+
+  private _personalChoices() {
+    const sections = this._getVisibleHomeSections().filter(key =>
+      (key !== 'areas' || this._isMobile || this._isDesktopAreaSidebarCollapsed()) &&
+      (key !== 'now_playing' || !this._isMobile));
+    const favorites = sections.includes('favorites') ? this._getEffectiveFavoriteEntities() : [];
+    const registry = getEntityRegistry(this.hass);
+    const signals = ['input_boolean', 'binary_sensor', 'sun'].flatMap(domain => getDomainStates(this.hass.states, domain))
+      .filter(s => this._isFavoriteEntityVisible(s.entity_id) && !registry[s.entity_id]?.disabled_by)
+      .map(s => ({ id: s.entity_id, name: s.attributes.friendly_name || s.entity_id }));
+    return { sections, favorites, signals };
+  }
+
+  private _routineScenes() {
+    return this._getVisibleHomeSections().includes('scenes') ? this._getHomeSceneItems() : [];
+  }
+
+  private async _openHomeDialog(key: HomeShortcut, opener: HTMLButtonElement) {
+    if (this._openingHomeDialog || this._homeDialog || this._childLocked()) return;
+    const owner = this._personalKey;
+    const areaId = this._selectedArea || '';
+    const active = () => this.isConnected && !this._editMode &&
+      (key === 'history' ? this._selectedView === 'area' && this._selectedArea === areaId && Boolean(areaId) &&
+        !getViewerHiddenAreaIdSet(this.config).has(areaId) && getAreaConfigMap(this.config).has(areaId)
+        : this._selectedView === 'home') &&
+      owner === this._personalKey && owner === personalHomeKey(this._dashSegment(), this.hass.user?.id) &&
+      !this._childLocked();
+    const bind: HomeDialogParams['bind'] = (refresh, close) => {
+      this._homeDialog = { key, refresh, close };
+      return () => {
+        if (this._homeDialog?.refresh !== refresh) return;
+        this._homeDialog = undefined;
+        if (active() && opener.isConnected) opener.focus({ preventScroll: true });
+      };
+    };
+    const params: HomeDialogParams = key === 'history' ? {
+      key, active, bind,
+      room: () => this._activityRoom(areaId),
+      details: id => {
+        if (active() && this._activityRoom(areaId).names.has(id)) this._showMoreInfo(id);
+      },
+    } : {
+      key, active, bind,
+      profile: () => this._personal,
+      period: () => this._period(),
+      choices: () => this._personalChoices(),
+      entities: () => this._checkEntities(),
+      scenes: () => this._routineScenes().map(item => ({
+        ...item, name: this._homeSceneName(item.entityId), feedback: this._homeSceneFeedback[item.entityId],
+      })),
+      save: patch => active() && this._savePersonal(patch),
+      details: id => {
+        if (active() && this._checkEntities().some(row => row.state.entity_id === id)) this._showMoreInfo(id);
+      },
+      run: async id => {
+        if (key === 'personal' || !active() || this._personal[key] !== id) return;
+        const item = this._routineScenes().find(scene => scene.entityId === id);
+        if (item && !item.unavailable) await this._runHomeScene(item);
+      },
+    };
+    this._openingHomeDialog = true;
+    try {
+      await showHomeDialog(this, params);
+    } finally {
+      this._openingHomeDialog = false;
+    }
+  }
+
+  private _checkEntities() {
+    const excluded = getStatusExcludedEntityIdSet(this.config);
+    const seen = new Set<string>();
+    const rows: {state: HassEntity; area: AreaConfig}[] = [];
+    for (const area of this._getVisibleSortedAreas()) {
+      const hidden = getAreaHiddenEntityIdSet(this.config,area.area_id);
+      for (const entity of filterHiddenDeviceEntities(this.hass,this.config,this._getAreaEntities(area.area_id))) {
+        const id = entity.entity_id;
+        const state = this.hass.states[id];
+        if (!state || seen.has(id) || hidden.has(id) || excluded.has(id) ||
+            isHiddenForViewer(this.hass,this.config,id) || !checkKind(state)) continue;
+        seen.add(id);
+        rows.push({ state, area });
+      }
+    }
+    return rows;
+  }
+
+  private _primaryStatus(d: DomainCount) {
+    return !d.urgent && (d.domain === 'light' || d.domain === 'lock' ||
+      ['window','door','opening','garage_door','gate'].includes(d.deviceClass || d.statusKind || ''));
+  }
+
+  private _renderSmartHome(summary: TemplateResult | typeof nothing) {
+    const status = this._homeInformationCardVisible('device_groups') && this._getVisibleHomeSections().includes('devices');
+    const groups = status ? this._getStatusDomains().filter(d => this._primaryStatus(d)) : [];
+    const checks: [Routine | 'personal',string][] = [['away','mdi:exit-run'],['sleep','mdi:weather-night'],['personal','mdi:tune-variant']];
+    const unlocked = !this._childLocked();
+    const batteries = status ? ['sensor', 'binary_sensor'].reduce((count, domain) => {
+      for (const state of getDomainStates(this.hass.states, domain)) {
+        const id = state.entity_id;
+        if (!isLowBattery(state) || getStatusExcludedEntityIdSet(this.config).has(id) ||
+            isHiddenForViewer(this.hass, this.config, id)) continue;
+        const area = resolveStatusEntityAreaId(this.hass, this.config, id);
+        if (isEntityVisibleInArea(this.hass, this.config, id, area, getEntityConfigMap(this.config).get(id), true)) count++;
+      }
+      return count;
+    }, 0) : 0;
+    const notices = this._renderNotices();
+    if (!groups.length && !unlocked && !batteries && summary === nothing && notices === nothing) return nothing;
+    return html`<section class="dd-smart" aria-label=${this._t('home.house_information')}>
+      ${summary}
+      ${notices}
+      ${groups.length || batteries ? html`<div class="dd-overview">
+        ${groups.map(d => html`<button type="button" data-domain=${d.domain} @click=${() => this._handleStatusCardClick(d)}>
+          <ha-icon icon=${d.icon} style=${this._statusChipStyle(d)}></ha-icon>
+          ${this._statusCardAccessibleLabel(d)}
+        </button>`)}
+        ${batteries ? html`<button type="button" @click=${() => this._openDeviceDomain('__maintenance__')}>
+          <ha-icon icon="mdi:battery-low"></ha-icon>${this._tp('devices.low_battery',batteries)}
+        </button>` : nothing}
+      </div>` : nothing}
+      ${unlocked ? html`<div class="dd-shortcuts">
+        ${checks.map(([key, icon]) => html`<button type="button" aria-haspopup="dialog"
+          @click=${(e: MouseEvent) => this._openHomeDialog(key, e.currentTarget as HTMLButtonElement)}>
+          <ha-icon icon=${icon}></ha-icon>${this._t('smart.' + key)}</button>`)}
+      </div>` : nothing}
+    </section>`;
+  }
+
+  private _activityRoom(areaId: string) {
+    const area = getAreaConfigMap(this.config).get(areaId);
+    const names = new Map<string, string>();
+    const registry = getEntityRegistry(this.hass);
+    const visible = areaPageEntities(this._getFilteredAreaEntities(areaId), this.hass, this.config, areaId);
+    for (const { entity_id: id, device_id } of visible) {
+      const entity = this.hass.states[id];
+      if (!entity || isHiddenForViewer(this.hass, this.config, id)) continue;
+      const name = entity.attributes.friendly_name || registry[id]?.name || id;
+      // Avoid repeating a motion sensor's measurement name after the device name.
+      const motion = id.startsWith('binary_sensor.') && ['motion', 'occupancy', 'presence'].includes(entity.attributes.device_class);
+      const device = motion && device_id ? this._entityDeviceName(id) || getDeviceConfigMap(this.config).get(device_id)?.name : undefined;
+      const label = device && name === device + ' ' + registry[id]?.original_name ? device : name;
+      names.set(id, registryEntityDisplayName(label, area?.name, this.config.settings, registry[id]?.name));
+    }
+    return { name: area?.name || areaId, names };
+  }
+
+  private _renderActivity() {
+    return html`<div class="dd-activity">
+      <button type="button" class="dd-secondary" aria-haspopup="dialog"
+        @click=${(e: MouseEvent) => this._openHomeDialog('history', e.currentTarget as HTMLButtonElement)}>
+        <ha-icon icon="mdi:history"></ha-icon>${this._t('smart.history')}
+        <ha-icon icon="mdi:chevron-right"></ha-icon>
+      </button>
+    </div>`;
+  }
+
   private _renderHomeView() {
     if (this._editMode && this._editor) return this._editor.renderHome();
-    const sections = this._getVisibleHomeSections();
+    const period = this._period();
+    const first = period && this._personal[period].first;
+    const sections = prioritize(this._getVisibleHomeSections(), first ? [first] : []);
 
     return html`
       <div class="home-view" @pointerdown=${this._handleHomePointerDown}>
@@ -2486,7 +2701,7 @@ export class DwainsLayoutCard extends LitElement {
     `;
   }
 
-  private _buildAirAdvice = memoizeOne(buildAirAdvice);
+  private _buildAirAdvice = createAirAdviceCache();
 
   private _airAdviceRooms(): RoomAirAdvice[] {
     return this.config?.settings?.air_advice_enabled === true
@@ -2945,7 +3160,7 @@ export class DwainsLayoutCard extends LitElement {
     const userInitials = this._userInitials(this.hass?.user?.name || '');
     const alarmContent = this._renderHomeAlarm();
     const urgentStatuses = this._homeUrgentStatuses();
-    const snapshot = this._getHomeSnapshotText(weatherEntity);
+    const snapshot = this._getHomeSnapshotText();
 
     return html`
       <div class="home-welcome">
@@ -3021,7 +3236,7 @@ export class DwainsLayoutCard extends LitElement {
               <div class="welcome-date">${this._currentDate}</div>
             </div>
           </div>
-          ${alarmContent !== nothing || weatherTemperature ? html`
+          ${this._renderSmartHome(alarmContent !== nothing || weatherTemperature ? html`
             <div class="welcome-subheader">
               ${alarmContent}
               ${weatherEntity && weatherTemperature ? html`
@@ -3038,8 +3253,7 @@ export class DwainsLayoutCard extends LitElement {
                 </button>
               ` : nothing}
             </div>
-          ` : nothing}
-          ${this._renderNotices()}
+          ` : nothing)}
           ${urgentStatuses.length ? html`
             <div class="welcome-alerts">
               ${urgentStatuses.map(domain => html`
@@ -3156,7 +3370,7 @@ export class DwainsLayoutCard extends LitElement {
       ? domains.filter(d =>
           d.domain !== 'person' &&
           d.domain !== 'wattage' &&
-          d.domain !== 'camera' &&
+          d.domain !== 'camera' && !this._primaryStatus(d) &&
           (!d.urgent || d.domain === 'alarm_control_panel')
         )
       : [];
@@ -3262,7 +3476,7 @@ export class DwainsLayoutCard extends LitElement {
         @click=${() => this._showMoreInfo(camera.entityId)}
       >
         ${camera.imageUrl
-          ? html`<div class="home-camera-image" style=${`background-image: url('${camera.imageUrl}');`}></div>`
+          ? html`<div class="home-camera-image"><img class="dd-room-img" loading="lazy" decoding="async" alt="" src=${camera.imageUrl}></div>`
           : html`
               <div class="home-camera-placeholder">
                 <ha-icon icon="mdi:cctv"></ha-icon>
@@ -3664,7 +3878,7 @@ export class DwainsLayoutCard extends LitElement {
       .replace(/\b\w/g, letter => letter.toUpperCase());
   }
 
-  private _getHomeSnapshotText(weatherEntity?: any): string {
+  private _getHomeSnapshotText(): string {
     const parts: string[] = [];
     const personEntities = this._getVisiblePersonEntities();
 
@@ -3688,19 +3902,7 @@ export class DwainsLayoutCard extends LitElement {
       parts.push(this._tp('home.attention', attentionCount));
     }
 
-    const weatherText = this._formatWeatherSnapshot(weatherEntity);
-    if (weatherText && parts.length < 3) {
-      parts.push(weatherText);
-    }
-
     return parts.slice(0, 3).join(' · ');
-  }
-
-  private _formatWeatherSnapshot(weatherEntity?: any): string {
-    const temperature = this._formatWeatherTemperature(weatherEntity);
-    if (!temperature) return '';
-
-    return `${temperature} ${this._t('home.outside').toLocaleLowerCase(ddLocale(this.hass))}`;
   }
 
   private _weatherDisplayEnabled(): boolean {
@@ -3724,7 +3926,9 @@ export class DwainsLayoutCard extends LitElement {
       this.hass?.config?.unit_system?.temperature ||
       '';
 
-    return formatValueWithUnit(temperature, unit);
+    const value = Number(temperature);
+    return formatValueWithUnit(Number.isFinite(value)
+      ? new Intl.NumberFormat(ddLocale(this.hass), { maximumFractionDigits: 1 }).format(value) : temperature, unit);
   }
 
   private _weatherTitle(weatherEntity?: any): string {
@@ -3909,7 +4113,7 @@ export class DwainsLayoutCard extends LitElement {
         @click=${() => this._selectArea(area.area_id)}
       >
         ${hasPicture ? html`
-          <div class="mobile-area-picture" style=${`background-image: url('${area.picture}');`}></div>
+          <div class="mobile-area-picture">${this._roomPhoto(area.picture)}</div>
         ` : nothing}
         <div class="mobile-area-top">
           <div class="mobile-area-icon">
@@ -4151,7 +4355,8 @@ export class DwainsLayoutCard extends LitElement {
   }
 
   private _renderFavorites() {
-    const available = this._getEffectiveFavoriteEntities();
+    const period = this._period();
+    const available = prioritize(this._getEffectiveFavoriteEntities(), period ? this._personal[period].favorites : []);
     if (available.length === 0) return nothing;
     const gridMode = this._mobileHomeFavoritesLayout === 'grid';
 
@@ -4523,7 +4728,7 @@ export class DwainsLayoutCard extends LitElement {
           : nothing}
         <header class=${headerClasses}>
           ${hasPicture ? html`
-            <div class="dd-page-header-media" style="background-image: url('${area.picture}');"></div>
+            <div class="dd-page-header-media">${this._roomPhoto(area.picture, true)}</div>
           ` : nothing}
           <div class="dd-page-header-top">
             ${backButton}
@@ -4558,6 +4763,7 @@ export class DwainsLayoutCard extends LitElement {
         ${this._editMode && this._editor ? this._editor.renderRoom(area) : html`
         ${!this._isMobile ? this._renderNowPlayingBar(false) : nothing}
         ${airAdvice ? this._renderRoomAirAdvice(airAdvice) : nothing}
+        ${!this._editMode && !this._childLocked() ? this._renderActivity() : nothing}
         ${this._renderAreaFavorites(area)}
         ${this._renderCustomCardSlot(area.area_id, 'top')}
         ${this._renderMobileEntitiesSection(area, pageEntities)}
@@ -5261,7 +5467,7 @@ export class DwainsLayoutCard extends LitElement {
           lights,
           ['mdi:lightbulb-outline', 'mdi:lightbulb'],
           ['action.lights_on_summary', 'action.lights_off_summary'],
-          () => this._setAreaLights(areaId, 'toggle')
+          () => this._setAreaLights(areaId)
         ) : nothing}
         ${switches.length ? toggleTile(
           'switch',
@@ -5390,9 +5596,11 @@ export class DwainsLayoutCard extends LitElement {
       <section class="mobile-entities-section layout-${this._mobileEntityLayout}">
         ${renderedGroups.map(group => {
           const controllableEntities = this._mobileControllableEntities(group.entities);
-          const hasActions = controllableEntities.length > 0;
+          // The room header already controls light, switch, cover and fan.
+          const hasActions = controllableEntities.length > 0 &&
+            !controllableEntities.every(e => /^(light|switch|fan|cover)\./.test(e.entity_id));
           // A master switch shows "2 of 5 on", which already tells how many there are.
-          const showsMasterCount = this._mobileDomainMasterShowsCount(controllableEntities);
+          const showsMasterCount = hasActions && this._mobileDomainMasterShowsCount(controllableEntities);
           const gridMode = this._mobileEntityLayout === 'grid';
           const renderedEntities = this._isMobile && !this._renderAllMobileAreaEntities && group.entities.length > MOBILE_INITIAL_ENTITY_CARDS
             ? group.entities.slice(0, MOBILE_INITIAL_ENTITY_CARDS)
@@ -6769,87 +6977,66 @@ export class DwainsLayoutCard extends LitElement {
 
   private _getPictureContrastClass(picture?: string | null): string {
     if (!picture) return '';
-
-    const cached = this._pictureContrastCache.get(picture);
-    if (!cached) {
-      this._pictureContrastCache.set(picture, 'pending');
-      void this._analyzePictureContrast(picture);
-      return 'text-light';
-    }
-
-    return cached === 'dark' ? 'text-dark' : 'text-light';
+    return this._pictureContrastCache.get(picture) === 'dark' ? 'text-dark' : 'text-light';
   }
 
-  private async _analyzePictureContrast(picture: string): Promise<void> {
+  private _roomPhoto(picture?: string | null, eager = false) {
+    if (!picture) return nothing;
+    return html`<img class="dd-room-img" loading=${eager ? 'eager' : 'lazy'} decoding="async" alt=""
+      src=${picture} @load=${(e: Event) => this._analyzePictureContrast(picture,e.target as HTMLImageElement)}>`;
+  }
+
+  private _analyzePictureContrast(picture: string, image: HTMLImageElement) {
+    if (this._pictureContrastCache.has(picture)) return;
     try {
-      const tone = await this._calculatePictureTextTone(picture);
-      this._pictureContrastCache.set(picture, tone);
+      this._pictureContrastCache.set(picture, this._calculatePictureTextTone(image));
     } catch {
-      // If canvas access is blocked by CORS, keep the safer dark overlay with light text.
       this._pictureContrastCache.set(picture, 'light');
     }
-
-    this.requestUpdate();
+    if (this._pictureContrastCache.get(picture) === 'dark') this.requestUpdate();
   }
 
-  private _calculatePictureTextTone(picture: string): Promise<PictureTextTone> {
-    return new Promise((resolve, reject) => {
-      const image = new Image();
-      image.decoding = 'async';
+  private _calculatePictureTextTone(image: HTMLImageElement): PictureTextTone {
+    const sampleSize = 28;
+    const canvas = document.createElement('canvas');
+    canvas.width = sampleSize;
+    canvas.height = sampleSize;
 
-      image.onload = () => {
-        try {
-          const sampleSize = 28;
-          const canvas = document.createElement('canvas');
-          canvas.width = sampleSize;
-          canvas.height = sampleSize;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return 'light';
 
-          const context = canvas.getContext('2d', { willReadFrequently: true });
-          if (!context) {
-            reject(new Error('Canvas context unavailable'));
-            return;
-          }
+    context.drawImage(image, 0, 0, sampleSize, sampleSize);
+    const pixels = context.getImageData(0, 0, sampleSize, sampleSize).data;
+    const regions = [
+      { x0: 0.1, x1: 0.7, y0: 0.2, y1: 0.75 },
+      { x0: 0.08, x1: 0.72, y0: 0.56, y1: 0.96 },
+      { x0: 0.18, x1: 0.82, y0: 0.18, y1: 0.82 },
+    ];
+    const luminances = regions.map(region => {
+      const startX = Math.floor(region.x0 * sampleSize);
+      const endX = Math.ceil(region.x1 * sampleSize);
+      const startY = Math.floor(region.y0 * sampleSize);
+      const endY = Math.ceil(region.y1 * sampleSize);
+      let total = 0;
+      let count = 0;
 
-          context.drawImage(image, 0, 0, sampleSize, sampleSize);
-          const pixels = context.getImageData(0, 0, sampleSize, sampleSize).data;
-          const regions = [
-            { x0: 0.1, x1: 0.7, y0: 0.2, y1: 0.75 },
-            { x0: 0.08, x1: 0.72, y0: 0.56, y1: 0.96 },
-            { x0: 0.18, x1: 0.82, y0: 0.18, y1: 0.82 },
-          ];
-          const luminances = regions.map(region => {
-            const startX = Math.floor(region.x0 * sampleSize);
-            const endX = Math.ceil(region.x1 * sampleSize);
-            const startY = Math.floor(region.y0 * sampleSize);
-            const endY = Math.ceil(region.y1 * sampleSize);
-            let total = 0;
-            let count = 0;
-
-            for (let y = startY; y < endY; y++) {
-              for (let x = startX; x < endX; x++) {
-                const index = (y * sampleSize + x) * 4;
-                const alpha = (pixels[index + 3] ?? 255) / 255;
-                const r = (pixels[index] ?? 255) * alpha + 255 * (1 - alpha);
-                const g = (pixels[index + 1] ?? 255) * alpha + 255 * (1 - alpha);
-                const b = (pixels[index + 2] ?? 255) * alpha + 255 * (1 - alpha);
-                total += (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
-                count++;
-              }
-            }
-
-            return count ? total / count : 0;
-          });
-
-          const darkestTextArea = Math.min(...luminances);
-          resolve(darkestTextArea > 170 ? 'dark' : 'light');
-        } catch (err) {
-          reject(err);
+      for (let y = startY; y < endY; y++) {
+        for (let x = startX; x < endX; x++) {
+          const index = (y * sampleSize + x) * 4;
+          const alpha = (pixels[index + 3] ?? 255) / 255;
+          const r = (pixels[index] ?? 255) * alpha + 255 * (1 - alpha);
+          const g = (pixels[index + 1] ?? 255) * alpha + 255 * (1 - alpha);
+          const b = (pixels[index + 2] ?? 255) * alpha + 255 * (1 - alpha);
+          total += (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+          count++;
         }
-      };
+      }
 
-      image.onerror = () => reject(new Error('Image could not be loaded'));
-      image.src = picture;
+      return count ? total / count : 0;
     });
+
+    const darkestTextArea = Math.min(...luminances);
+    return darkestTextArea > 170 ? 'dark' : 'light';
   }
 
   // Note: getDomainTitle is now handled by the header-status-domains utility
@@ -6970,6 +7157,11 @@ export class DwainsLayoutCard extends LitElement {
 
   private _handleOpenHomeEvent = () => {
     this._selectView('home');
+    if (this._selectedView === 'home') {
+      this._homeDialog?.close();
+      this.renderRoot.querySelector('.content-area')?.scrollTo(0,0);
+      this.renderRoot.querySelector('.home-view')?.scrollIntoView({block:'start'});
+    }
   };
 
   /**
@@ -6982,6 +7174,7 @@ export class DwainsLayoutCard extends LitElement {
       return;
     }
     closeConfirmDialog(this);
+    this._homeDialog?.close();
     this._notificationsOpen = false;
     this._headerExpanded = false;
     if (this._selectedView !== 'home' || this._editMode) this._selectView('home');
@@ -7943,15 +8136,14 @@ export class DwainsLayoutCard extends LitElement {
     });
   }
 
-  private async _setAreaLights(areaId: string, action: 'off' | 'toggle', offButton?: HTMLButtonElement) {
+  private async _setAreaLights(areaId: string) {
     if (this._pendingAreaLightActions.has(areaId)) return;
     const entities = this._getFilteredAreaEntities(areaId);
     const lights = entities.filter(e => e.entity_id.startsWith('light.') && isEntityActionAvailable(this.hass.states[e.entity_id]));
     if (lights.length === 0) return;
 
     const allOff = this._areAllEntitiesOff(lights, 'light');
-    if (action === 'off' && allOff) return;
-    const turnOn = action === 'toggle' && allOff;
+    const turnOn = allOff;
     let entityIds: string[] = [];
 
     this._pendingAreaLightActions.add(areaId);
@@ -7963,10 +8155,6 @@ export class DwainsLayoutCard extends LitElement {
       );
       if (!entityIds.length) return;
 
-      // The badge goes away when the last light turns off.
-      if (offButton && this.shadowRoot?.activeElement === offButton) {
-        offButton.closest('.area-button')?.querySelector<HTMLButtonElement>('.area-button-action')?.focus();
-      }
       this._setOptimisticEntityStates(entityIds, turnOn ? 'on' : 'off');
       await this.hass.callService('light', turnOn ? 'turn_on' : 'turn_off', {
         entity_id: entityIds

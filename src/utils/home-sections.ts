@@ -2,6 +2,11 @@ import type { DwainsDashboardSettings, HomeInformationCardKey, HomeSectionKey } 
 import type { TranslationKey } from '../i18n';
 
 export const DEFAULT_HOME_SECTIONS_ORDER: HomeSectionKey[] = [
+  'favorites', 'areas', 'scenes', 'cameras', 'devices', 'today', 'now_playing', 'todos', 'custom_cards', 'summaries',
+];
+
+// Continue to insert missing sections into older saved orders as before.
+const LEGACY_HOME_SECTIONS_ORDER: HomeSectionKey[] = [
   'now_playing',
   'today',
   'cameras',
@@ -115,13 +120,14 @@ export function normalizeHomeSectionsOrder(order?: readonly unknown[]): HomeSect
     typeof section === 'string' && validSections.has(section as HomeSectionKey)
   );
   const unique = normalized.filter((section, index, all) => all.indexOf(section) === index);
-  const missing = DEFAULT_HOME_SECTIONS_ORDER.filter(section => !unique.includes(section));
+  if (!unique.length) return [...DEFAULT_HOME_SECTIONS_ORDER];
+  const missing = LEGACY_HOME_SECTIONS_ORDER.filter(section => !unique.includes(section));
 
   const merged = [...unique];
   missing.forEach(section => {
-    const defaultIndex = DEFAULT_HOME_SECTIONS_ORDER.indexOf(section);
+    const defaultIndex = LEGACY_HOME_SECTIONS_ORDER.indexOf(section);
     const insertIndex = merged.findIndex(
-      current => DEFAULT_HOME_SECTIONS_ORDER.indexOf(current) > defaultIndex
+      current => LEGACY_HOME_SECTIONS_ORDER.indexOf(current) > defaultIndex
     );
 
     if (insertIndex === -1) {

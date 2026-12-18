@@ -29,6 +29,8 @@ import {
 } from '../utils/wall-tablet';
 import { ensureWallTablet } from './dwains-wall-tablet';
 import { ensureDoorbell } from './dwains-doorbell';
+import { HOME_PREFERENCES_CHANGED, navigationStyle, personalHomeKey, readPersonalHome } from '../utils/personal-home';
+import { mobileNavStyles } from './styles/mobile-nav-styles';
 import { ensureHoliday } from './dwains-holiday';
 
 interface NavItem {
@@ -45,6 +47,7 @@ interface PageItem {
 }
 
 interface AreaContext {
+  open?: boolean;
   areaId: string | null;
   icon?: string;
   name?: string;
@@ -52,6 +55,7 @@ interface AreaContext {
 }
 
 interface DeviceContext {
+  open?: boolean;
   domain: string | null;
   icon?: string;
   label?: string;
@@ -101,13 +105,35 @@ export class DwainsBottomNav extends LitElement {
   @state() private _restrictedMenuOpen = false;
   private _sheetOpener?: HTMLButtonElement;
   private _settings?: DwainsDashboardSettings;
+  private _preferenceKey?: string;
+  private _drag?: { id: number; start: number; index: number; moved: boolean };
+  private _ignoreClickUntil = 0;
+  private _barObserver?: ResizeObserver;
+  private _bar?: HTMLElement;
+
+  private _readNavStyle = (): void => {
+    this._preferenceKey = personalHomeKey(this.dashSegment, this._hass?.user?.id);
+    let value: string | null = null;
+    try {
+      if (this._preferenceKey) value = localStorage.getItem(this._preferenceKey);
+    } catch { /* Use the device setting when storage is disabled. */ }
+    const style = navigationStyle(readPersonalHome(value).navigation, navigator.userAgent);
+    this.setAttribute('data-navigation', style);
+    this.requestUpdate();
+  };
+
+  private _onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === this._preferenceKey) this._readNavStyle();
+  };
 
   set hass(hass: any) {
     const first = !this._hass;
     this._hass = hass;
+    const profileChanged = this._preferenceKey !== personalHomeKey(this.dashSegment, hass.user?.id);
+    if (first || profileChanged) this._readNavStyle();
     this._syncThemeAttribute();
     _syncHaShell(this._hass, this._settings, this.dashSegment);
-    if (first) this._loadItems();
+    if (first || profileChanged) void this._loadItems();
   }
   get hass() {
     return this._hass;
@@ -126,6 +152,8 @@ export class DwainsBottomNav extends LitElement {
     super.connectedCallback();
     this._syncThemeAttribute(true);
     this._sync();
+    window.addEventListener(HOME_PREFERENCES_CHANGED, this._readNavStyle);
+    window.addEventListener('storage', this._onStorage);
     window.addEventListener('location-changed', this._sync);
     window.addEventListener('popstate', this._sync);
     window.addEventListener(TRANSLATIONS_LOADED_EVENT, this._handleTranslationsLoaded);
@@ -137,6 +165,10 @@ export class DwainsBottomNav extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this._barObserver?.disconnect();
+    this._bar = undefined;
+    window.removeEventListener(HOME_PREFERENCES_CHANGED, this._readNavStyle);
+    window.removeEventListener('storage', this._onStorage);
     window.removeEventListener('location-changed', this._sync);
     window.removeEventListener('popstate', this._sync);
     window.removeEventListener(TRANSLATIONS_LOADED_EVENT, this._handleTranslationsLoaded);
@@ -285,7 +317,7 @@ export class DwainsBottomNav extends LitElement {
       window.dispatchEvent(new CustomEvent('dwains-dashboard-next-toggle-area-nav', { detail: { opener } }));
     };
 
-    if (this._currentPath() !== 'home') {
+    if (!onHome) {
       this._go('home');
       return;
     }
@@ -406,13 +438,113 @@ export class DwainsBottomNav extends LitElement {
     navigateHomeAssistant(`/${this._segment()}/${path}`);
   }
 
+  protected override updated(): void {
+    const bar = this.renderRoot.querySelector<HTMLElement>('.bar') || undefined;
+    if (bar !== this._bar) {
+      this._barObserver?.disconnect();
+      this._bar = bar;
+      this._drag = undefined;
+      if (bar && typeof ResizeObserver !== 'undefined') {
+        this._barObserver ??= new ResizeObserver(() => this._positionLens());
+        this._barObserver.observe(bar);
+      }
+    }
+    this._positionLens();
+  }
+
+  private _positionLens(): void {
+    const bar = this._bar;
+    if (!bar || this._drag || this.getAttribute('data-navigation') !== 'ios') return;
+    const active = bar.querySelector<HTMLElement>('.item.active');
+    if (!active?.offsetWidth) {
+      bar.removeAttribute('data-ready');
+      return;
+    }
+    bar.style.setProperty('--tab-x', `${active.offsetLeft}px`);
+    bar.style.setProperty('--tab-size', `${active.offsetWidth}px`);
+    bar.setAttribute('data-ready', '');
+  }
+
+  private _press = (e: PointerEvent) => {
+    const bar = this._bar;
+    if (!bar || !e.isPrimary || e.button !== 0 || !bar.hasAttribute('data-ready') ||
+        this.getAttribute('data-navigation') !== 'ios' || !_isMobileViewport()) return;
+    const target = e.composedPath().find(node => node instanceof HTMLButtonElement);
+    const index = Array.from(bar.querySelectorAll('button')).indexOf(target as HTMLButtonElement);
+    if (index < 0) return;
+    this._ignoreClickUntil = 0;
+    this._drag = { id: e.pointerId, start: e.clientX, moved: false, index };
+    bar.dataset.pressed = '';
+    this._track(e.clientX);
+  };
+
+  private _track(clientX: number) {
+    const bar = this._bar;
+    const drag = this._drag;
+    if (!bar || !drag) return;
+    const tabs = Array.from(bar.querySelectorAll('button'));
+    const x = clientX - bar.getBoundingClientRect().left;
+    if (drag.moved) {
+      drag.index = tabs.findIndex(tab => x <= tab.offsetLeft + tab.offsetWidth);
+      if (drag.index < 0) drag.index = tabs.length - 1;
+    }
+    const tab = tabs[drag.index];
+    if (!tab) return;
+    const left = drag.moved ? Math.max(2, Math.min(bar.clientWidth - tab.offsetWidth - 2, x - tab.offsetWidth / 2)) : tab.offsetLeft;
+    bar.style.setProperty('--tab-x', `${left}px`);
+    bar.style.setProperty('--tab-size', `${tab.offsetWidth}px`);
+    tabs.forEach(item => item.toggleAttribute('data-pressed', item === tab));
+  }
+
+  private _slide = (e: PointerEvent) => {
+    const drag = this._drag;
+    if (!drag || drag.id !== e.pointerId || !this._bar) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.start) >= 8) {
+      drag.moved = true;
+      this._bar.setPointerCapture(e.pointerId);
+      this._bar.dataset.sliding = '';
+    }
+    if (drag.moved) this._track(e.clientX);
+  };
+
+  private _release = (e: PointerEvent) => {
+    const drag = this._drag;
+    const bar = this._bar;
+    if (!drag || drag.id !== e.pointerId || !bar) return;
+    this._drag = undefined;
+    delete bar.dataset.pressed;
+    delete bar.dataset.sliding;
+    const target = bar.querySelector<HTMLButtonElement>('button[data-pressed]');
+    target?.removeAttribute('data-pressed');
+    // A slide activates just the final tab. Ignore the synthetic click that some WebViews send afterwards.
+    if (drag.moved && e.type === 'pointerup') {
+      this._ignoreClickUntil = performance.now() + 500;
+      const box = bar.getBoundingClientRect();
+      const item = this._items[drag.index];
+      if (target && item && e.clientY >= box.top - 24 && e.clientY <= box.bottom + 24) this._onItem(item, target);
+    }
+    this._positionLens();
+  };
+
+  private _expanded(item: NavItem, active: boolean) {
+    if (item.action === 'pages') return String(this._pagesOpen);
+    if (!active || !_isMobileViewport()) return nothing;
+    if (item.action === 'home' && this._areaContext.view !== 'settings') return String(!!this._areaContext.open);
+    if (item.action === 'devices') return String(!!this._deviceContext.open);
+    return nothing;
+  }
+
   protected render() {
     if (!this._visible || !this._items.length) return nothing;
     return html`
       ${this._renderPagesSheet()}
       ${this._renderRestrictedMenuSheet()}
       ${this._renderStandaloneMenuButton()}
-      <nav class="bar">
+      <nav class="bar" aria-label=${ddLocalize(this._hass, 'smart.navigation')} data-count=${this._items.length}
+        @pointerdown=${this._press} @pointermove=${this._slide} @pointerup=${this._release}
+        @pointercancel=${this._release} @lostpointercapture=${this._release}
+        @pointerleave=${(e: PointerEvent) => { if (!this._drag?.moved) this._release(e); }}>
+        <i class="lens" aria-hidden="true"></i>
         ${this._items.map(
           (it) => {
             const display = this._displayItem(it);
@@ -420,11 +552,13 @@ export class DwainsBottomNav extends LitElement {
             return html`
             <button
               class="item ${active ? 'active' : ''} ${it.action === 'home' || it.action === 'devices' || it.action === 'pages' ? 'switcher' : ''}"
-              @click=${(event: Event) => this._onItem(it, event.currentTarget as HTMLButtonElement)}
+              @click=${(event: MouseEvent) => {
+                if (!event.detail || performance.now() >= this._ignoreClickUntil) this._onItem(it, event.currentTarget as HTMLButtonElement);
+              }}
               title=${display.label}
               aria-label=${display.label}
               aria-current=${active ? 'page' : nothing}
-              aria-expanded=${it.action === 'pages' && this._pages.length > 1 ? String(this._pagesOpen) : nothing}
+              aria-expanded=${this._expanded(it, active)}
             >
               ${this._renderIcon(display.icon)}
               <span>${display.label}</span>
@@ -683,7 +817,7 @@ export class DwainsBottomNav extends LitElement {
     `;
   }
 
-  static override styles = css`
+  static override styles = [css`
     :host {
       display: none;
       width: 0;
@@ -1283,7 +1417,7 @@ export class DwainsBottomNav extends LitElement {
         transition-duration: 0.01ms !important;
       }
     }
-  `;
+  `, mobileNavStyles];
 }
 
 declare global {

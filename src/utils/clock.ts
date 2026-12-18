@@ -73,8 +73,8 @@ function dateTimeFormat(
   return new Intl.DateTimeFormat();
 }
 
-/** Time and date line of the header clock. */
-export function formatClock(now: Date, settings: ClockSettings, serverTimeZone?: string): ClockText {
+/** Share the formatters when displaying a list of times. */
+export function clockFormatters(settings: ClockSettings, serverTimeZone?: string) {
   const language = settings.language || undefined;
   const twelveHour = usesTwelveHourClock(settings);
   const timeZone = resolveClockTimeZone(settings.time_zone, serverTimeZone);
@@ -84,14 +84,19 @@ export function formatClock(now: Date, settings: ClockSettings, serverTimeZone?:
     hour: twelveHour ? 'numeric' : '2-digit',
     minute: '2-digit',
     hourCycle: twelveHour ? 'h12' : 'h23',
-  }, timeZone).format(now);
+  }, timeZone);
   const date = dateTimeFormat(language, {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
-  }, timeZone).format(now);
-
+  }, timeZone);
   return { time, date };
+}
+
+/** Time and date line of the header clock. */
+export function formatClock(now: Date, settings: ClockSettings, serverTimeZone?: string): ClockText {
+  const { time, date } = clockFormatters(settings, serverTimeZone);
+  return { time: time.format(now), date: date.format(now) };
 }
 
 /** Long date line, for example of the wall tablet screensaver: "Wednesday 30 September". */

@@ -112,6 +112,17 @@ describe('getStatusDomains visibility', () => {
 });
 
 describe('isEntityVisibleInArea', () => {
+  it('allows diagnostic battery alerts only when requested, respecting registry visibility', () => {
+    const config = baseConfig({});
+    const hass = hassWithStates([], { entities: {
+      'sensor.charge': { entity_category:'diagnostic' },
+      'sensor.hidden': { entity_category:'diagnostic', hidden_by:'user' },
+    } });
+    expect(isEntityVisibleInArea(hass, config, 'sensor.charge', 'living')).toBe(false);
+    expect(isEntityVisibleInArea(hass, config, 'sensor.charge', 'living', undefined, true)).toBe(true);
+    expect(isEntityVisibleInArea(hass, config, 'sensor.hidden', 'living', undefined, true)).toBe(false);
+  });
+
   it('requires a known, visible area', () => {
     const hass = hassWithStates([entityState('light.a', 'on')]);
     const config = baseConfig({ areas_display: { hidden: ['attic'] } });

@@ -2,7 +2,7 @@
 
 Dashboard settings are opened from the gear button in the dashboard header.
 
-Settings are split into pages so large dashboards remain manageable.
+Type in the search field to find a settings page by name or topic, such as air advice. Clear the search to see every page again.
 
 Save applies the settings you edited. Other changes saved in the meantime are preserved. If the same setting changed elsewhere, the editor keeps your draft and shows a conflict without saving over the newer value.
 

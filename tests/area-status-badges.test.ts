@@ -127,6 +127,8 @@ describe('sidebar badge limits', () => {
   });
 
   it('fits more badges on wider tiles', () => {
+    // Room names and readings always have the top of the tile to themselves.
+    expect(sidebarAreaBadgeLimits(178)).toEqual([4]);
     const narrow = sidebarAreaBadgeLimits(234);
     expect(narrow).toHaveLength(1);
     expect(narrow[0]).toBe(6);

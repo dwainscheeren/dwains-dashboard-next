@@ -103,11 +103,11 @@ export const SIDEBAR_AREA_BADGE_MAX = 8;
 const SIDEBAR_TILE_MIN_WIDTH = 178;
 const SIDEBAR_TILE_GAP = 8;
 const SIDEBAR_TILE_PADDING = 16;
-const SIDEBAR_BADGE_AREA_RATIO = 0.59;
-const SIDEBAR_BADGE_AREA_INSET = 24;
+// Two rows at the bottom, leaving space for the room icon and a gap.
+const SIDEBAR_BADGE_AREA_INSET = 44;
 const SIDEBAR_BADGE_WIDTH = 44;
 const SIDEBAR_BADGE_GAP = 6;
-const SIDEBAR_BADGE_ROWS = 3;
+const SIDEBAR_BADGE_ROWS = 2;
 
 /**
  * How many badge places fit on a sidebar area, measured from the width of the
@@ -122,7 +122,7 @@ export function sidebarAreaBadgeLimits(listWidth: number): number[] {
   const limits: number[] = [];
   for (let columns = 1; columns <= tracks; columns++) {
     const tileWidth = (listWidth - SIDEBAR_TILE_GAP * (columns - 1)) / columns;
-    const badgeArea = (tileWidth - 2 * SIDEBAR_TILE_PADDING) * SIDEBAR_BADGE_AREA_RATIO - SIDEBAR_BADGE_AREA_INSET;
+    const badgeArea = tileWidth - 2 * SIDEBAR_TILE_PADDING - SIDEBAR_BADGE_AREA_INSET;
     const perRow = Math.max(1, Math.floor((badgeArea + SIDEBAR_BADGE_GAP) / (SIDEBAR_BADGE_WIDTH + SIDEBAR_BADGE_GAP)));
     limits.push(Math.min(SIDEBAR_AREA_BADGE_MAX + 1, perRow * SIDEBAR_BADGE_ROWS));
   }

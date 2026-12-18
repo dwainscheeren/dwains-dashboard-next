@@ -2,6 +2,7 @@ import type { HassEntity, HomeAssistant } from '../types/home-assistant';
 import type { AirAdviceAreaOptions, AreaConfig, DwainsDashboardConfig } from '../types/strategy';
 import { getAreaHiddenEntityIdSet, getViewerHiddenAreaIdSet, isHiddenForViewer, resolveStatusEntityAreaId } from './entity-lookups';
 import { getEntityRegistry } from './entity-registry';
+import { hasRelevantStateChange } from './state-relevance';
 import { getDomainStates } from './state-index';
 
 export const AIR_SENSOR_METRICS = ['co2', 'humidity', 'temperature'] as const;
@@ -149,6 +150,32 @@ function shopAdvice(state: HassEntity): RoomAirAdvice['shop'] {
   };
 }
 
+/** Per dashboard instance. A light or media update need not rebuild every room. */
+export function createAirAdviceCache() {
+  let last: {
+    states: HomeAssistant['states'];
+    registry: ReturnType<typeof getEntityRegistry>;
+    devices: HomeAssistant['devices'];
+    config: DwainsDashboardConfig;
+    weather?: HassEntity;
+    rooms: RoomAirAdvice[];
+  } | undefined;
+
+  return (hass: HomeAssistant, config: DwainsDashboardConfig, weather?: HassEntity): RoomAirAdvice[] => {
+    const registry = getEntityRegistry(hass);
+    const { states, devices } = hass;
+    if (last && last.config === config && last.registry === registry && last.devices === devices &&
+        last.weather === weather && !hasRelevantStateChange(last.states, states, (_id, before, after) =>
+          isAirAdviceStateChange(before) || isAirAdviceStateChange(after))) {
+      last.states = states;
+      return last.rooms;
+    }
+    const rooms = buildAirAdvice(hass, config, weather);
+    last = { states, registry, devices, config, weather, rooms };
+    return rooms;
+  };
+}
+
 export function buildAirAdvice(
   hass: HomeAssistant, config: DwainsDashboardConfig, weather?: HassEntity
 ): RoomAirAdvice[] {
@@ -170,6 +197,8 @@ export function buildAirAdvice(
   for (const state of getDomainStates(hass.states, 'sensor')) {
     const entry = registry[state.entity_id];
     const isShop = isSmartHomeShopAdvice(state, hass);
+    const metric = AIR_SENSOR_METRICS.find(kind => isAirMeasurement(state, kind));
+    if (!metric && !isShop) continue;
     const areaId = isShop ? smartHomeShopAdviceArea(state, hass, config) : airMeasurementArea(hass, config, state.entity_id);
     if (!areaId || !areas.has(areaId) || !usable(state.entity_id, areaId)) continue;
     if (isShop) {
@@ -177,7 +206,6 @@ export function buildAirAdvice(
       candidates.push(state);
       shop.set(areaId, candidates);
     }
-    const metric = AIR_SENSOR_METRICS.find(kind => isAirMeasurement(state, kind));
     if (!metric || entry?.entity_category === 'diagnostic' || entry?.entity_category === 'config') continue;
     const readings = automatic.get(areaId) || {};
     const previous = readings[metric];

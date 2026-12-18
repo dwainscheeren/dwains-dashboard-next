@@ -10,12 +10,14 @@ import type {
 import { ddLocale, ddLocalize, ddLocalizePlural } from '../utils/localize';
 import { sortAreas } from '../utils/area-entities';
 import { isEntityActionAvailable, isHiddenAsUnavailable } from '../utils/entity-availability';
+import { AreaEntityResolver } from '../utils/area-entity-resolver';
+import { hasRelevantStateChange, hassChangedOutsideStates } from '../utils/state-relevance';
+import { activityKind, isDeviceActive, isLowBattery, liveRoomAction, matchesDeviceFilter, type DeviceFilter } from '../utils/device-overview';
 import { DeviceCommands, isDeviceCommand } from '../utils/device-commands';
 import {
   getDevicesPageHiddenEntityIdSet,
   getHiddenAreaIdSet,
   getViewerHiddenEntityIdSet,
-  isConfigEntityInArea,
   visibleAreasDisplay,
   getHiddenPersonIdSet,
   isHiddenForViewer,
@@ -57,11 +59,8 @@ import { roomActionStyles } from './styles/room-action-styles';
 import { showConfirmDialog } from './utils/confirm-dialog';
 import { masterActionConfirmationEnabled } from '../utils/master-action-confirmations';
 import {
-  countActiveEntities,
-  getRoomAction,
   hasRoomAction,
   isDestructiveBulkAction,
-  isRoomActionEntityActive,
   roomActionNeedsConfirmation,
   type BulkDomainAction,
 } from '../utils/home-information';
@@ -71,7 +70,6 @@ const MAINTENANCE_KEY = '__maintenance__';
 const MAINTENANCE_AREA_KEY = '__maintenance_no_area__';
 const ENERGY_KEY = 'energy';
 const DEVICES_OVERVIEW_KEY = '__overview__';
-const LOW_BATTERY_THRESHOLD = 20;
 const PERSON_DOMAIN = 'person';
 const PERSON_AREA_KEY = '__people__';
 // Delay before recording first seen devices, so a burst of renders saves once.
@@ -116,7 +114,7 @@ interface DeviceGroupCard {
 }
 
 /**
- * dwains-dashboard-next-devices-card — herbouwt de "Devices"-pagina uit Dwains Dashboard 3.x.
+ * dwains-dashboard-next-devices-content — herbouwt de "Devices"-pagina uit Dwains Dashboard 3.x.
  *
  * Layout, identiek aan de Home/area-weergave:
  *  - LINKS  een verticale lijst met device-types (domeinen).
@@ -127,10 +125,15 @@ interface DeviceGroupCard {
  * styling volgen exact de patronen van dwains-dashboard-next-layout-card zodat het er identiek
  * uitziet en aanvoelt.
  */
-@customElement('dwains-dashboard-next-devices-card')
+@customElement('dwains-dashboard-next-devices-content')
 export class DwainsDevicesCard extends LitElement {
   private readonly _deviceCommands = new DeviceCommands(() => this.requestUpdate());
   private _hass: any;
+  private readonly _areaResolver = new AreaEntityResolver();
+  @state() private _filter: DeviceFilter = 'all';
+  @state() private _search = '';
+  private _data?: ReturnType<DwainsDevicesCard['_buildData']>;
+  private _maintenance?: Map<string, MaintenanceBucket>;
   private config?: DwainsDashboardConfig;
 
   @state() private _selectedDomain: string | null = null;
@@ -147,8 +150,35 @@ export class DwainsDevicesCard extends LitElement {
   // hass-setter zoals dwains-dashboard-next-page-card: werk child dwains-dashboard-next-card-host-elementen bij
   // i.p.v. een volledige re-render te forceren.
   set hass(hass: any) {
+    const previous = this._hass;
     this._hass = hass;
-    if (this._applyViewer()) this.requestUpdate();
+    // Keep card hosts alive. Only grouping, availability and registry changes
+    // invalidate area membership. A dimmer change only needs its own HA card.
+    if (this._applyViewer() || !previous || hassChangedOutsideStates(previous, hass)) {
+      this._data = this._maintenance = undefined;
+      this.requestUpdate();
+    } else if (previous.states !== hass.states) {
+      let update = false;
+      hasRelevantStateChange(previous.states, hass.states, (id, before, after) => {
+        if (!before || !after || before.attributes.area_id !== after.attributes.area_id ||
+            before.attributes.device_class !== after.attributes.device_class ||
+            isHiddenAsUnavailable(before) !== isHiddenAsUnavailable(after)) {
+          this._data = this._maintenance = undefined;
+          return true;
+        }
+        if (before.state !== after.state && after.attributes.device_class === 'battery') {
+          this._maintenance = undefined;
+          update = true;
+        }
+        const domain = id.split('.')[0]!;
+        if ((activityKind(domain) && before.state !== after.state) ||
+            before.attributes.hvac_action !== after.attributes.hvac_action ||
+            before.attributes.supported_features !== after.attributes.supported_features ||
+            before.attributes.friendly_name !== after.attributes.friendly_name) update = true;
+        return false;
+      });
+      if (!this._data || update) this.requestUpdate();
+    }
     this._syncThemeAttribute();
     ensureBottomNav(hass, this.config?.settings);
     this._syncBottomNavDeviceContext();
@@ -187,6 +217,8 @@ export class DwainsDevicesCard extends LitElement {
       device_admission: config.device_admission,
     };
     this._applyViewer();
+    this._data = this._maintenance = undefined;
+    this.requestUpdate();
     if (this._hass) ensureBottomNav(this._hass, this.config!.settings);
 
     // Herstel evt. het device-type uit de URL (?dd_device=...).
@@ -298,6 +330,10 @@ export class DwainsDevicesCard extends LitElement {
     const urlDomain = this._getUrlDomain();
     if (!urlDomain) return;
 
+    if (urlDomain !== this._selectedDomain) {
+      this._setFilter('all');
+      this._search = '';
+    }
     this._pendingDomainSelection = urlDomain;
     this._applyPendingDomainSelection();
     this.requestUpdate();
@@ -319,44 +355,8 @@ export class DwainsDevicesCard extends LitElement {
 
   // ---- Databouw + filtering -------------------------------------------------
 
-  // Replica van layout-card._getAreaEntities (zonder cache): verzamelt de
-  // entiteiten van een area op basis van entity.area_id, of anders het area_id
-  // van het bijbehorende device, en slaat hidden/diagnostic/config over.
   private _getAreaEntities(areaId: string): EntityConfig[] {
-    const entities: EntityConfig[] = [];
-    const processedEntities = new Set<string>();
-
-    const config = this.config;
-    if (config?.entities) {
-      config.entities.forEach((entity) => {
-        if (isConfigEntityInArea(config, entity, areaId)) {
-          if (!isRegistryEntryVisible(getEntityRegistry(this._hass)[entity.entity_id])) {
-            return;
-          }
-          entities.push(entity);
-          processedEntities.add(entity.entity_id);
-        }
-      });
-    }
-
-    // Entiteiten uit hass die nog niet in config zitten.
-    Object.values(this._hass.states).forEach((state: any) => {
-      if (
-        !processedEntities.has(state.entity_id) &&
-        state.attributes?.area_id === areaId
-      ) {
-        if (!isRegistryEntryVisible(getEntityRegistry(this._hass)[state.entity_id])) {
-          return;
-        }
-        entities.push({
-          entity_id: state.entity_id,
-          area_id: areaId,
-          hidden: false,
-        });
-      }
-    });
-
-    return entities;
+    return this._areaResolver.areaEntities(areaId, this._hass, this.config);
   }
 
   // Replica van layout-card._getFilteredAreaEntities.
@@ -388,7 +388,7 @@ export class DwainsDevicesCard extends LitElement {
 
     // Verberg onbeschikbare/onbekende entiteiten standaard in de normale devices-view.
     // De Maintenance-view blijft ze wel tonen.
-    if (this.config?.settings?.hide_unavailable_entities_on_devices !== false) {
+    if (this.config?.settings?.hide_unavailable_entities_on_devices !== false && this._filter !== 'unavailable') {
       filteredEntities = filteredEntities.filter((entity) => {
         const state = this._hass.states[entity.entity_id];
         return state && !isHiddenAsUnavailable(state);
@@ -474,7 +474,7 @@ export class DwainsDevicesCard extends LitElement {
       const deviceId = this._deviceIdForEntity(entityId, registry);
       if (deviceId && hiddenDevices.has(deviceId)) return;
 
-      const kind = this._maintenanceKind(entityId, state);
+      const kind = this._maintenanceKind(state);
       if (!kind) return;
 
       const area = this._maintenanceAreaForEntity(entityId, state, registry);
@@ -562,23 +562,10 @@ export class DwainsDevicesCard extends LitElement {
     return sharedHousePowerUsage(this._hass, this.config);
   }
 
-  private _maintenanceKind(entityId: string, state: any): MaintenanceItem['kind'] | undefined {
+  private _maintenanceKind(state: any): MaintenanceItem['kind'] | undefined {
     if (state.state === 'unavailable') return 'unavailable';
-    if (this._isLowBatteryEntity(entityId, state)) return 'battery';
+    if (isLowBattery(state)) return 'battery';
     return undefined;
-  }
-
-  private _isLowBatteryEntity(entityId: string, state: any): boolean {
-    const domain = entityId.split('.')[0];
-    const deviceClass = state.attributes?.device_class;
-    if (deviceClass !== 'battery') return false;
-
-    if (domain === 'binary_sensor') {
-      return state.state === 'on';
-    }
-
-    const value = Number(state.state);
-    return Number.isFinite(value) && value <= LOW_BATTERY_THRESHOLD;
   }
 
   private _deviceIdForEntity(entityId: string, registry?: any): string | undefined {
@@ -736,6 +723,7 @@ export class DwainsDevicesCard extends LitElement {
     window.dispatchEvent(new CustomEvent('dwains-dashboard-next-device-context-changed', {
       detail: {
         domain,
+        open: this._mobileNavOpen,
         icon: domain === NEW_DEVICES_KEY
           ? 'mdi:new-box'
           : domain === MAINTENANCE_KEY
@@ -767,7 +755,7 @@ export class DwainsDevicesCard extends LitElement {
     if (changedProps.has('_hass')) {
       this._syncThemeAttribute();
     }
-    if (changedProps.has('_selectedDomain')) {
+    if (changedProps.has('_selectedDomain') || changedProps.has('_mobileNavOpen')) {
       this._syncBottomNavDeviceContext();
     }
     this._scheduleDeviceTracking();
@@ -862,7 +850,14 @@ export class DwainsDevicesCard extends LitElement {
 
   // ---- Selectie -------------------------------------------------------------
 
+  private _setFilter(mode: DeviceFilter) {
+    if ((mode === 'unavailable') !== (this._filter === 'unavailable')) this._data = undefined;
+    this._filter = mode;
+  }
+
   private _selectDomain(domain: string) {
+    this._search = '';
+    this._setFilter('all');
     const changed = this._selectedDomain !== domain;
     this._pendingDomainSelection = null;
     this._selectedDomain = domain;
@@ -927,11 +922,11 @@ export class DwainsDevicesCard extends LitElement {
       return html`<div class="loading">${this._t('common.loading')}</div>`;
     }
 
-    const data = this._buildData();
+    const data = this._data ??= this._buildData();
     const domains = this._sortedDomains(data);
     const newDevices = this._newDevices();
     const showNewDevicesMenu = this._showNewDevicesMenu(newDevices);
-    const maintenance = this._buildMaintenanceData();
+    const maintenance = this._maintenance ??= this._buildMaintenanceData();
     const showMaintenanceMenu = true;
     const energySummary = this._energySummary();
     const showEnergyMenu = this._showEnergyMenu(energySummary);
@@ -1058,13 +1053,27 @@ export class DwainsDevicesCard extends LitElement {
       if (!byArea) return;
       const count = this._domainCount(byArea);
       if (!count) return;
+      const kind = activityKind(domain);
+      let active = 0;
+      let available = 0;
+      if (kind) byArea.forEach(bucket => bucket.entities.forEach(entity => {
+        const state = this._hass.states[entity.entity_id];
+        if (!isEntityActionAvailable(state)) return;
+        available++;
+        if (isDeviceActive(domain, state)) active++;
+      }));
+      const summary = !kind ? this._tp('common.entity', count)
+        : !available ? this._t('common.unavailable')
+        : kind === 'unlocked' ? this._tp('status.lock_unlocked', active)
+        : kind === 'active' ? this._tp('common.active', active)
+        : this._t(kind === 'open' ? 'area_header.open_count' : 'area_header.on_count', { active, total: available });
       cards.push({
         key: domain,
         icon: this._typeIcon(domain),
         title: this._typeName(domain),
-        subtitle: this._tp('common.entity', count),
+        subtitle: summary,
         color: this._typeColor(domain),
-        badge: String(count),
+        badge: kind ? `${active}/${available}` : String(count),
       });
     });
 
@@ -1246,8 +1255,35 @@ export class DwainsDevicesCard extends LitElement {
           back: true,
         })}
 
-        ${orderedAreas.map((area) => {
-          const bucket = byArea.get(area.area_id)!;
+        ${this._renderFilters(domain)}
+        ${this._renderFilteredRooms(orderedAreas, byArea, domain)}
+      </div>
+    `;
+  }
+
+  private _renderFilters(domain: string) {
+    const modes: DeviceFilter[] = activityKind(domain) ? ['all', 'active', 'unavailable'] : ['all', 'unavailable'];
+    return html`<div class="device-tools">
+      <input type="search" .value=${this._search} placeholder=${this._t('settings.search')}
+        aria-label=${this._t('settings.search')} @input=${(e: Event) => this._search = (e.target as HTMLInputElement).value} />
+      ${modes.map(mode => html`<button type="button" aria-pressed=${this._filter === mode ? 'true' : 'false'}
+        @click=${() => this._setFilter(mode)}>${this._t(mode === 'all' ? 'picker.all' : mode === 'active' ? 'smart.only_active' : 'common.unavailable')}</button>`)}
+    </div>`;
+  }
+
+  private _renderFilteredRooms(areas: AreaConfig[], byArea: Map<string, {entities: EntityConfig[]}>, domain: string) {
+    const query = this._search.trim().toLowerCase();
+    const rows = areas.map(area => {
+      const bucket = byArea.get(area.area_id)!;
+      const shown = bucket.entities.filter(e => {
+        const s = this._hass.states[e.entity_id];
+        return matchesDeviceFilter(this._filter, domain, s) &&
+          (!query || [area.name, e.entity_id, s?.attributes.friendly_name].join(' ').toLowerCase().includes(query));
+      });
+      return { area, shown, bucket };
+    }).filter(row => row.shown.length);
+    if (!rows.length) return html`<p role="status">${this._t('devices.empty')}</p>`;
+    return repeat(rows, row => row.area.area_id, ({ area, shown, bucket }) => {
           return html`
             <div class="domain-group">
               <div class="domain-header" style=${`--room-accent: ${this._typeColor(domain)};`}>
@@ -1255,20 +1291,18 @@ export class DwainsDevicesCard extends LitElement {
                   <ha-icon icon=${getAreaIcon(area)}></ha-icon>
                   <span>${area.name}</span>
                 </div>
-                ${this._renderRoomAction(area, domain, bucket.entities)}
+                ${query || this._filter !== 'all' ? nothing : this._renderRoomAction(area, domain, bucket.entities)}
               </div>
               <div class=${this._entitiesGridClass(domain)}>
                 ${repeat(
-                  bucket.entities,
+                  shown,
                   (e) => e.entity_id,
                   (entity) => this._renderEntityCard(entity, domain === PERSON_DOMAIN ? undefined : area.name)
                 )}
               </div>
             </div>
           `;
-        })}
-      </div>
-    `;
+    });
   }
 
   /**
@@ -1280,10 +1314,7 @@ export class DwainsDevicesCard extends LitElement {
     if (!hasRoomAction(domain)) return nothing;
     const entityIds = entities.map((entity) => entity.entity_id)
       .filter(entityId => isEntityActionAvailable(this._hass.states[entityId]));
-    const activeCount = countActiveEntities(entityIds, (entityId) =>
-      isRoomActionEntityActive(this._hass.states[entityId], domain)
-    );
-    const action = getRoomAction(domain, activeCount, entityIds.length);
+    const action = liveRoomAction(domain, entityIds, this._hass.states);
     if (!action) return nothing;
 
     if (action.mode === 'toggle') {
@@ -1338,6 +1369,11 @@ export class DwainsDevicesCard extends LitElement {
     label: string
   ): Promise<void> {
     if (!entityIds.length) return;
+    const valid = () => {
+      const current = liveRoomAction(domain, entityIds, this._hass.states);
+      return current && (current.mode !== 'toggle' || current.action === action);
+    };
+    if (!valid()) { this.requestUpdate(); return; }
     const confirmationEnabled = masterActionConfirmationEnabled(this.config?.settings, domain) ||
       groupNeedsConfirmation(this.config?.settings, entityIds, this._hass?.states);
     if (roomActionNeedsConfirmation(action, confirmationEnabled)) {
@@ -1348,7 +1384,7 @@ export class DwainsDevicesCard extends LitElement {
         confirmLabel: label,
         destructive: isDestructiveBulkAction(action),
       });
-      if (!confirmed) return;
+      if (!confirmed || !valid()) return;
     }
 
     try {
@@ -1925,6 +1961,23 @@ export class DwainsDevicesCard extends LitElement {
       gap: 14px;
     }
 
+    .device-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:4px 0 18px; }
+    .device-tools input, .device-tools button {
+      font:inherit; font-size:14px; padding:0 14px; min-height:44px; border-radius:22px;
+      background:var(--ha-card-background,var(--card-background-color)); color:var(--primary-text-color);
+      border:1px solid var(--divider-color);
+    }
+    .device-tools input { flex:1 1 190px; min-width:0; }
+    .device-tools button { cursor:pointer; font-weight:550; }
+    @media (max-width: 600px) {
+      .device-tools input { flex-basis:100%; }
+      .device-tools button { flex:1 1 auto; font-size:13px; padding-inline:8px; }
+    }
+    .device-tools button[aria-pressed=true] {
+      color:var(--primary-text-color); background:color-mix(in srgb,var(--primary-color) 20%,transparent);
+      border-color:var(--primary-color);
+    }
+
     .devices-overview-card {
       --domain-color: var(--primary-color);
       min-height: 148px;
@@ -2447,14 +2500,17 @@ export class DwainsDevicesCard extends LitElement {
         bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
         width: auto !important;
         height: auto !important;
-        max-height: min(62vh, 520px);
+        max-height: min(64dvh, 540px);
         padding: 10px;
         overflow-y: auto;
-        border-radius: 8px;
+        overscroll-behavior: contain;
+        scrollbar-width: none;
+        border-radius: 24px;
         border: 1px solid rgba(0, 0, 0, 0.08);
         background: rgba(255, 255, 255, 0.94);
         box-shadow: 0 22px 48px rgba(0, 0, 0, 0.24);
-        backdrop-filter: blur(20px);
+        backdrop-filter: blur(22px) saturate(155%);
+        -webkit-backdrop-filter: blur(22px) saturate(155%);
         transform: translate3d(0, calc(100% + 140px), 0) !important;
         transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
         z-index: 121;
@@ -2465,8 +2521,11 @@ export class DwainsDevicesCard extends LitElement {
         transform: translate3d(0, 0, 0) !important;
       }
 
+      .sidebar::-webkit-scrollbar { display: none; }
+
       .sidebar::before {
         content: "";
+        flex: 0 0 4px;
         width: 42px;
         height: 4px;
         margin: 0 auto 10px;
@@ -2513,7 +2572,7 @@ export class DwainsDevicesCard extends LitElement {
         height: auto;
         margin-bottom: 0;
         padding: 10px 12px;
-        border-radius: 8px;
+        border-radius: 15px;
         border: 1px solid rgba(15, 23, 42, 0.06);
         background: rgba(255, 255, 255, 0.92);
         color: var(--primary-text-color);
@@ -2744,6 +2803,6 @@ export class DwainsDevicesCard extends LitElement {
 
 declare global {
   interface HTMLElementTagNameMap {
-    'dwains-dashboard-next-devices-card': DwainsDevicesCard;
+    'dwains-dashboard-next-devices-content': DwainsDevicesCard;
   }
 }

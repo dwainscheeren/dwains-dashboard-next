@@ -48,7 +48,6 @@ export const layoutCardStyles = css`
     .weather-compact:focus-visible,
     .welcome-weather:focus-visible,
     .welcome-alarm:focus-visible,
-    .area-light-toggle:focus-visible,
     .mobile-area-card:focus-visible {
       outline: 2px solid var(--primary-color);
       outline-offset: 2px;
@@ -675,7 +674,7 @@ export const layoutCardStyles = css`
     }
 
     /* Sidebar items are a container with a full-size select button. Other
-       controls in the item (light toggle, notification shortcut) are siblings
+       controls in the item (notification shortcut) are siblings
        of that button and are never nested inside it. */
     .area-button-action {
       position: absolute;
@@ -719,7 +718,6 @@ export const layoutCardStyles = css`
       pointer-events: none;
     }
 
-    .area-button .area-light-toggle,
     .area-button .home-notification-shortcut {
       pointer-events: auto;
     }
@@ -728,27 +726,6 @@ export const layoutCardStyles = css`
     .area-button:not(.home-button) {
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       line-height: normal;
-    }
-
-    .area-light-toggle {
-      position: relative;
-      margin: 0;
-      font-family: inherit;
-      line-height: inherit;
-    }
-
-    @media (pointer: coarse) {
-      /* At least a 44px hit area around the small light badge on touch. */
-      .area-light-toggle::after {
-        content: "";
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        width: 100%;
-        min-width: 44px;
-        height: 44px;
-        transform: translate(-50%, -50%);
-      }
     }
 
     /* Area content structure */
@@ -6676,14 +6653,17 @@ export const layoutCardStyles = css`
         bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
         width: auto !important;
         height: auto !important;
-        max-height: min(62vh, 520px);
+        max-height: min(64dvh, 540px);
         padding: 10px;
         overflow-y: auto;
-        border-radius: 8px;
+        overscroll-behavior: contain;
+        scrollbar-width: none;
+        border-radius: 24px;
         border: 1px solid rgba(0, 0, 0, 0.08);
         background: rgba(255, 255, 255, 0.94);
         box-shadow: 0 22px 48px rgba(0, 0, 0, 0.24);
-        backdrop-filter: blur(20px);
+        backdrop-filter: blur(22px) saturate(155%);
+        -webkit-backdrop-filter: blur(22px) saturate(155%);
         transform: translate3d(0, calc(100% + 140px), 0) !important;
         transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
         z-index: 121;
@@ -6694,8 +6674,11 @@ export const layoutCardStyles = css`
         transform: translate3d(0, 0, 0) !important;
       }
 
+      .sidebar::-webkit-scrollbar { display: none; }
+
       .sidebar::before {
         content: "";
+        flex: 0 0 4px;
         width: 42px;
         height: 4px;
         margin: 0 auto 10px;
@@ -6948,7 +6931,7 @@ export const layoutCardStyles = css`
         height: auto;
         margin: 0;
         padding: 10px 12px;
-        border-radius: 8px;
+        border-radius: 15px;
         border: 1px solid rgba(15, 23, 42, 0.06);
         background: rgba(255, 255, 255, 0.92);
         color: var(--primary-text-color);

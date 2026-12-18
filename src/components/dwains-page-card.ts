@@ -18,7 +18,7 @@ import { showConfirmDialog } from './utils/confirm-dialog';
 import './utils/dd-card-host';
 
 /**
- * dwains-dashboard-next-page-card — wrapper-kaart die in een eigen HA-view (tab) staat.
+ * dwains-dashboard-next-page-content — wrapper-kaart die in een eigen HA-view (tab) staat.
  *
  * Twee modi:
  *  - page-modus: toont een beheer-balk (naam + bewerken/verwijderen) en daaronder
@@ -28,7 +28,7 @@ import './utils/dd-card-host';
  * Beheer (toevoegen/bewerken/verwijderen) schrijft naar strategy.pages via de
  * websocket en navigeert daarna naar de juiste tab.
  */
-@customElement('dwains-dashboard-next-page-card')
+@customElement('dwains-dashboard-next-page-content')
 export class DwainsPageCard extends LitElement {
   private _hass?: any;
   @state() private _page?: BlueprintPage;
@@ -377,6 +377,6 @@ export class DwainsPageCard extends LitElement {
 
 declare global {
   interface HTMLElementTagNameMap {
-    'dwains-dashboard-next-page-card': DwainsPageCard;
+    'dwains-dashboard-next-page-content': DwainsPageCard;
   }
 }

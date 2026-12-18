@@ -23,9 +23,9 @@ describe('normalizeHomeSectionsOrder', () => {
     expect(normalizeHomeSectionsOrder(order)).toEqual(order);
   });
 
-  it('places scenes after favorites by default', () => {
+  it('puts favorites, areas and scenes first on a new dashboard', () => {
     const order = normalizeHomeSectionsOrder();
-    expect(order.indexOf('scenes')).toBe(order.indexOf('favorites') + 1);
+    expect(order.slice(0, 3)).toEqual(['favorites', 'areas', 'scenes']);
   });
 
   it('adds scenes to an order saved before scenes existed', () => {
@@ -95,9 +95,10 @@ describe('normalizeHomeSectionsOrder', () => {
 });
 
 describe('Now playing as a Home section', () => {
-  it('comes first in the default order', () => {
-    expect(DEFAULT_HOME_SECTIONS_ORDER[0]).toBe('now_playing');
-    expect(normalizeHomeSectionsOrder()[0]).toBe('now_playing');
+  it('keeps Now playing first for dashboards that already saved it there', () => {
+    const saved = ['now_playing', ...DEFAULT_HOME_SECTIONS_ORDER.filter(key => key !== 'now_playing')];
+    expect(normalizeHomeSectionsOrder(saved)).toEqual(saved);
+    expect(normalizeHomeSectionsOrder()).toContain('now_playing');
   });
 
   it('is added first to an order saved before it existed', () => {

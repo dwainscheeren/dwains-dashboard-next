@@ -569,6 +569,8 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       : this._renderSettingsDetailPage(this._settingsPage);
   }
 
+  @state() private _settingsQuery = '';
+
   private _renderSettingsOverview() {
     const groups: Array<{ key: SettingsPageItem["group"]; title: string }> = [
       { key: "general", title: this._t('settings.general') },
@@ -577,10 +579,25 @@ export class DwainsDashboardStrategyEditor extends LitElement {
       { key: "device", title: this._t('kiosk.group_title') },
       { key: "support", title: this._t('settings.about_support') },
     ];
-    const items = this._settingsOverviewItems();
+    const query = this._settingsQuery.trim().toLowerCase();
+    const keywords: Record<string, string[]> = {
+      areas: ['air.title','air.settings_help','thermostat.setting_label','settings.area_entity_layout_title'],
+      home: ['home_section.cameras.label','home_section.scenes.label','home_section.today.label','home_section.todos.label'],
+      controls: ['settings.confirm_cover_description','settings.confirm_lock_description'],
+      devices: ['settings.devices_description','settings.hide_unavailable_devices'],
+      header: ['settings.search_weather','settings.search_alarm','home.notifications'],
+      wall_tablet: ['kiosk.preview_description','kiosk.return_home_description'],
+    };
+    const items = this._settingsOverviewItems().filter(item => !query ||
+      [item.title,item.description,...(item.summary || []), ...(keywords[item.page] || []).map(k => this._t(k))]
+        .join(' ').toLowerCase().includes(query));
 
     return html`
       <div class="editor-container">
+        <input type="search" aria-label=${this._t('settings.search')} placeholder=${this._t('settings.search')}
+          style="width:100%;box-sizing:border-box;min-height:44px;padding:0 16px;border:1px solid var(--divider-color);border-radius:16px;background:var(--card-background-color);color:var(--primary-text-color);font:inherit"
+          .value=${this._settingsQuery} @input=${(e: Event) => this._settingsQuery = (e.target as HTMLInputElement).value} />
+        ${!items.length ? html`<p role="status">${this._t('smart.no_results')}</p>` : nothing}
         ${groups.map((group) => {
           const groupItems = items.filter((item) => item.group === group.key);
           if (!groupItems.length) return nothing;
@@ -723,7 +740,7 @@ export class DwainsDashboardStrategyEditor extends LitElement {
         group: "general",
         icon: "mdi:floor-plan",
         title: this._t('settings.areas'),
-        description: this._t('settings.areas_description'),
+        description: [this._t('settings.areas_description'), this._t('air.title')].join(' · '),
         summary: [
           this._tp('common.area', areaCount),
           this._t(`settings.area_order_${areaSortMode}`),

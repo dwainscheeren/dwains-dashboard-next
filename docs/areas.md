@@ -44,6 +44,18 @@ In `heat_cool` mode with a low and high target, or when the thermostat has no si
 
 Areas with several climate entities keep the climate quick control, which opens a list of all climate entities. The thermostat can be turned off in **Dashboard settings > Areas > Show thermostat in the room header**.
 
+## Room activity
+
+Open **Room activity** on a room page to see a timeline of lights, switches, doors, windows, motion, locks, media playback, heating and other activity. It opens in a dialog on desktop and a bottom sheet on phones. Tap a row for the Home Assistant details of that entity.
+
+Choose **Today**, **Yesterday** or **Last 7 days**. Days follow the time zone in your Home Assistant profile. The last seven days include today. The newest events appear first, grouped by date. **Show more** adds another 20 events. Use the refresh button to check for new events.
+
+The timeline only requests history for visible room entities when you open it, change the period or refresh. It depends on Home Assistant's recorded history and retention settings. An empty period and a failed request have different messages.
+
+- Repeated motion or presence detections from the same sensor are grouped within three minutes.
+- Heating and cooling starts follow the thermostat's reported action. Completed cycles shorter than 30 seconds are omitted.
+- Temperature, humidity and CO2 changes appear after a difference of at least 1 °C (1.8 °F), 5 percentage points or 200 ppm respectively. Each sensor contributes at most one entry per 30 minutes. For measurement sensors, the timeline uses five-minute averages from Home Assistant's recorder.
+
 ## Air advice
 
 Turn on [Air advice](dashboard-settings.html#air-advice) to see current readings and advice on room pages. Tap a room's advice on Home to open its details.

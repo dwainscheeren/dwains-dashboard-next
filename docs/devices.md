@@ -8,6 +8,10 @@ On mobile, opening Devices first shows a device overview. From there you can ope
 
 Every group has the same page header as the area pages, with a back button to the overview, and uses the same page width. On desktop only the group list and the group itself scroll, so the page never shows a second scrollbar.
 
+Groups show live totals where applicable, for instance how many lights are on or how many windows are open. Open a group and search by room, name or entity ID. Use **Active only** to show devices in use or the unavailable filter to look for missing readings. Active depends on the type of device. For example, a thermostat set to heat can still be idle.
+
+Clear the search and filters to use whole-room controls. The switch checks the latest states again before it sends a command. If the action changes while you confirm, check the new count and tap again.
+
 ## Device Groups
 
 Common groups include:

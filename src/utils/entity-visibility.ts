@@ -43,9 +43,14 @@ export function isEntityVisibleInArea(
   config: DwainsDashboardConfig | null | undefined,
   entityId: string,
   areaId: string | null | undefined,
-  entityConfig?: EntityConfig
+  entityConfig?: EntityConfig,
+  includeDiagnostic = false
 ): boolean {
-  if (!isRegistryEntryVisible(getEntityRegistry(hass)[entityId])) return false;
+  const entry = getEntityRegistry(hass)[entityId];
+  // Low-battery indicators also include diagnostic sensors listed in Maintenance.
+  const visibility = includeDiagnostic && entry?.entity_category === 'diagnostic'
+    ? { ...entry, entity_category: null } : entry;
+  if (!isRegistryEntryVisible(visibility)) return false;
   if (isEntityFromHiddenDevice(hass, config || undefined, entityConfig || entityId)) return false;
   if (!areaId) return false;
   if (!getAreaConfigMap(config).has(areaId)) return false;

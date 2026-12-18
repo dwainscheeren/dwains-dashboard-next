@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DwainsDashboardConfig } from '../src/types/strategy';
-import { buildAirAdvice, homeAirAdvice, isAirMeasurement } from '../src/utils/air-advice';
+import { buildAirAdvice, createAirAdviceCache, homeAirAdvice, isAirMeasurement } from '../src/utils/air-advice';
 import { entityState, hassWithStates } from './helpers';
 
 const areas = [
@@ -24,6 +24,36 @@ const shopRegistry = (areas: string[]) => Object.fromEntries(areas.map(area => [
 ]));
 
 describe('room air advice', () => {
+  it('reuses readings between unrelated changes and invalidates for CO2, weather and visibility', () => {
+    const cached = createAirAdviceCache();
+    const sensor = co2('1400');
+    const hass = hassWithStates([sensor], { entities: assigned([sensor.entity_id]) });
+    const first = cached(hass, config);
+    expect(first[0]?.basic).toBe('co2');
+    const lit = { ...hass, states: { ...hass.states, 'light.kitchen': entityState('light.kitchen', 'on') } };
+    expect(cached(lit, config)).toBe(first);
+    const fresh = { ...lit, states: { ...lit.states, [sensor.entity_id]: co2('700') } };
+    const next = cached(fresh, config);
+    expect(next).not.toBe(first);
+    expect(next[0]?.basic).not.toBe('co2');
+    const outside = climate(70);
+    expect(cached(fresh, config, outside)).not.toBe(next);
+    expect(cached(fresh, { ...config, areas_display: { hidden: ['kitchen'] } }, outside)
+      .some(room => room.area.area_id === 'kitchen')).toBe(false);
+  });
+
+  it('detects an added or removed SmartHomeShop reading and timer updates', () => {
+    const cached = createAirAdviceCache();
+    const hass = hassWithStates([], { entities: shopRegistry(['kitchen']) });
+    const blank = cached(hass, config);
+    const withShop = (remaining: number) => ({ ...hass, states: {
+      'sensor.kitchen_renamed': shopEntity('kitchen', 'airing', { remaining_minutes: remaining }),
+    } });
+    const started = cached(withShop(10), config);
+    expect(started).not.toBe(blank);
+    expect(cached(withShop(8), config)).not.toBe(started);
+    expect(cached(hass, config)).toEqual(blank);
+  });
   it('is opt-in and accepts a CO2 sensor regardless of its platform', () => {
     const sensor = co2('1250');
     const hass = hassWithStates([sensor], { entities: assigned([sensor.entity_id]) });
