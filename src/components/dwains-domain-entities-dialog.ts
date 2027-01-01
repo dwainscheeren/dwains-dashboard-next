@@ -31,6 +31,7 @@ import { tileActiveClass, tileLightsUp } from '../utils/tile-style';
 import { ENTITY_GUARD_CHANGED_EVENT, confirmGate, entityGuard, groupNeedsConfirmation, unlockedEntityIds } from '../utils/entity-guard';
 import { CHILD_LOCK_CHANGED_EVENT, isChildLocked } from '../utils/child-lock';
 import { dashboardSegmentFromPath } from '../utils/wall-tablet';
+import { EntityStatesController } from '../utils/entity-states-controller';
 import { tileActiveStyles } from './styles/tile-active-styles';
 import {
   TOGGLE_DOMAINS,
@@ -120,6 +121,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
   private _updateInterval?: number;
   private _mobileSheetAnimated = false;
   private _optimisticCleanupTimer?: number;
+  private _entityStates = new EntityStatesController(this);
   private _sheetDrag = new SheetDragController(this, {
     getPanel: () => findDialogPanel(this.renderRoot?.querySelector('ha-dialog')),
     onClose: () => this.closeDialog(),
@@ -614,6 +616,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
     window.addEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleGuardChanged);
     window.addEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleGuardChanged);
     this._sheetDrag.attach();
+    this._entityStates.attach();
   }
 
   override disconnectedCallback(): void {
@@ -621,6 +624,7 @@ export class DwainsDomainEntitiesDialog extends LitElement {
     window.removeEventListener(ENTITY_GUARD_CHANGED_EVENT, this._handleGuardChanged);
     window.removeEventListener(CHILD_LOCK_CHANGED_EVENT, this._handleGuardChanged);
     this._sheetDrag.detach();
+    this._entityStates.detach();
     if (this._optimisticCleanupTimer !== undefined) {
       window.clearTimeout(this._optimisticCleanupTimer);
       this._optimisticCleanupTimer = undefined;
