@@ -19,6 +19,7 @@ import { ddLocale, ddLocalize } from '../utils/localize';
 import { SheetDragController, animateSheetIn, findDialogPanel, shouldAnimateSheet } from '../utils/sheet-drag-controller';
 import { formatValueWithUnit } from '../utils/unit-format';
 import { getWeatherIcon } from '../utils/weather';
+import { EntityStatesController } from '../utils/entity-states-controller';
 import { dialogSheetStyles } from './styles/dialog-sheet-styles';
 import { fireEvent } from './utils/fire-event';
 
@@ -38,6 +39,7 @@ export class DwainsWeatherDialog extends LitElement {
   private _stops: Array<() => void> = [];
   private _run = 0;
   private _sheetAnimated = false;
+  private _entityStates = new EntityStatesController(this);
   private _sheetDrag = new SheetDragController(this, {
     getPanel: () => findDialogPanel(this.renderRoot?.querySelector('ha-dialog')),
     onClose: () => this.closeDialog(),
@@ -65,11 +67,13 @@ export class DwainsWeatherDialog extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     this._sheetDrag.attach();
+    this._entityStates.attach();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this._sheetDrag.detach();
+    this._entityStates.detach();
     this._stop();
   }
 

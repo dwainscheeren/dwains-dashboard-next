@@ -7,6 +7,7 @@ import type { DwainsDashboardConfig } from '../types/strategy';
 import { closeDialogThenNavigate } from '../utils/dialog-history';
 import { getDomainColor } from '../utils/icons';
 import { ddLocalize } from '../utils/localize';
+import { EntityStatesController } from '../utils/entity-states-controller';
 import {
   SheetDragController,
   animateSheetIn,
@@ -35,6 +36,7 @@ export class DwainsHousePowerDialog extends LitElement {
   @state() private _params?: HousePowerDialogParams;
 
   private _mobileSheetAnimated = false;
+  private _entityStates = new EntityStatesController(this);
   private _sheetDrag = new SheetDragController(this, {
     getPanel: () => findDialogPanel(this.renderRoot?.querySelector('ha-dialog')),
     onClose: () => this.closeDialog(),
@@ -58,11 +60,13 @@ export class DwainsHousePowerDialog extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     this._sheetDrag.attach();
+    this._entityStates.attach();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this._sheetDrag.detach();
+    this._entityStates.detach();
   }
 
   protected override updated(changedProps: PropertyValues): void {
